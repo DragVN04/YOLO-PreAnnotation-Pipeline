@@ -1,0 +1,21 @@
+split,bdd_name,status,project_id,model_name,model_id,bbox_count,person_evaluation_ignore
+train,person,MAPPED,0,person,0,91349,False
+train,bike,MAPPED,1,bicycle,1,7210,False
+train,car,MAPPED,2,car,2,713211,False
+train,motor,MAPPED,3,motorcycle,3,3002,False
+train,bus,MAPPED,4,bus,5,11672,False
+train,train,MAPPED,5,train,6,136,False
+train,truck,MAPPED,6,truck,7,29971,False
+train,traffic light,MAPPED,7,traffic light,9,186117,False
+train,rider,OUT_OF_SCOPE,,,,4517,True
+train,traffic sign,OUT_OF_SCOPE,,,,239686,False
+val,person,MAPPED,0,person,0,13262,False
+val,bike,MAPPED,1,bicycle,1,1007,False
+val,car,MAPPED,2,car,2,102506,False
+val,motor,MAPPED,3,motorcycle,3,452,False
+val,bus,MAPPED,4,bus,5,1597,False
+val,train,MAPPED,5,train,6,15,False
+val,truck,MAPPED,6,truck,7,4245,False
+val,traffic light,MAPPED,7,traffic light,9,26885,False
+val,rider,OUT_OF_SCOPE,,,,649,True
+val,traffic sign,OUT_OF_SCOPE,,,,34908,False

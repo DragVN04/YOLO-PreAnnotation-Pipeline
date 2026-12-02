@@ -1,0 +1,250 @@
+{
+  "model_family": "YOLO26",
+  "model_taxonomy": "COCO",
+  "source_dataset": "BDD100K",
+  "task": "detection",
+  "taxonomy_version": "1.0",
+  "counting_scope": "All label-file records; labels are counted when the box2d key is present.",
+  "policy": {
+    "preserve_raw_labels": true,
+    "keep_all_images": true,
+    "filter_other_model_classes": true,
+    "person_evaluation_ignore_bdd_classes": [
+      "rider"
+    ]
+  },
+  "model_names_check": {
+    "status": "SKIPPED_NO_LOCAL_WEIGHTS",
+    "weights": []
+  },
+  "splits": {
+    "train": {
+      "label_file": "data/raw/bdd100k/labels/bdd100k_labels_images_train.json",
+      "records": 69863,
+      "records_with_local_image": 69863,
+      "bbox_total": 1286871,
+      "bbox_totals_by_status": {
+        "MAPPED": 1042668,
+        "OUT_OF_SCOPE": 244203,
+        "UNKNOWN": 0,
+        "INVALID": 0
+      },
+      "classes": [
+        {
+          "split": "train",
+          "bdd_name": "person",
+          "status": "MAPPED",
+          "project_id": 0,
+          "model_name": "person",
+          "model_id": 0,
+          "bbox_count": 91349,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "train",
+          "bdd_name": "bike",
+          "status": "MAPPED",
+          "project_id": 1,
+          "model_name": "bicycle",
+          "model_id": 1,
+          "bbox_count": 7210,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "train",
+          "bdd_name": "car",
+          "status": "MAPPED",
+          "project_id": 2,
+          "model_name": "car",
+          "model_id": 2,
+          "bbox_count": 713211,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "train",
+          "bdd_name": "motor",
+          "status": "MAPPED",
+          "project_id": 3,
+          "model_name": "motorcycle",
+          "model_id": 3,
+          "bbox_count": 3002,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "train",
+          "bdd_name": "bus",
+          "status": "MAPPED",
+          "project_id": 4,
+          "model_name": "bus",
+          "model_id": 5,
+          "bbox_count": 11672,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "train",
+          "bdd_name": "train",
+          "status": "MAPPED",
+          "project_id": 5,
+          "model_name": "train",
+          "model_id": 6,
+          "bbox_count": 136,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "train",
+          "bdd_name": "truck",
+          "status": "MAPPED",
+          "project_id": 6,
+          "model_name": "truck",
+          "model_id": 7,
+          "bbox_count": 29971,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "train",
+          "bdd_name": "traffic light",
+          "status": "MAPPED",
+          "project_id": 7,
+          "model_name": "traffic light",
+          "model_id": 9,
+          "bbox_count": 186117,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "train",
+          "bdd_name": "rider",
+          "status": "OUT_OF_SCOPE",
+          "project_id": null,
+          "model_name": null,
+          "model_id": null,
+          "bbox_count": 4517,
+          "person_evaluation_ignore": true
+        },
+        {
+          "split": "train",
+          "bdd_name": "traffic sign",
+          "status": "OUT_OF_SCOPE",
+          "project_id": null,
+          "model_name": null,
+          "model_id": null,
+          "bbox_count": 239686,
+          "person_evaluation_ignore": false
+        }
+      ]
+    },
+    "val": {
+      "label_file": "data/raw/bdd100k/labels/bdd100k_labels_images_val.json",
+      "records": 10000,
+      "records_with_local_image": 10000,
+      "bbox_total": 185526,
+      "bbox_totals_by_status": {
+        "MAPPED": 149969,
+        "OUT_OF_SCOPE": 35557,
+        "UNKNOWN": 0,
+        "INVALID": 0
+      },
+      "classes": [
+        {
+          "split": "val",
+          "bdd_name": "person",
+          "status": "MAPPED",
+          "project_id": 0,
+          "model_name": "person",
+          "model_id": 0,
+          "bbox_count": 13262,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "val",
+          "bdd_name": "bike",
+          "status": "MAPPED",
+          "project_id": 1,
+          "model_name": "bicycle",
+          "model_id": 1,
+          "bbox_count": 1007,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "val",
+          "bdd_name": "car",
+          "status": "MAPPED",
+          "project_id": 2,
+          "model_name": "car",
+          "model_id": 2,
+          "bbox_count": 102506,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "val",
+          "bdd_name": "motor",
+          "status": "MAPPED",
+          "project_id": 3,
+          "model_name": "motorcycle",
+          "model_id": 3,
+          "bbox_count": 452,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "val",
+          "bdd_name": "bus",
+          "status": "MAPPED",
+          "project_id": 4,
+          "model_name": "bus",
+          "model_id": 5,
+          "bbox_count": 1597,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "val",
+          "bdd_name": "train",
+          "status": "MAPPED",
+          "project_id": 5,
+          "model_name": "train",
+          "model_id": 6,
+          "bbox_count": 15,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "val",
+          "bdd_name": "truck",
+          "status": "MAPPED",
+          "project_id": 6,
+          "model_name": "truck",
+          "model_id": 7,
+          "bbox_count": 4245,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "val",
+          "bdd_name": "traffic light",
+          "status": "MAPPED",
+          "project_id": 7,
+          "model_name": "traffic light",
+          "model_id": 9,
+          "bbox_count": 26885,
+          "person_evaluation_ignore": false
+        },
+        {
+          "split": "val",
+          "bdd_name": "rider",
+          "status": "OUT_OF_SCOPE",
+          "project_id": null,
+          "model_name": null,
+          "model_id": null,
+          "bbox_count": 649,
+          "person_evaluation_ignore": true
+        },
+        {
+          "split": "val",
+          "bdd_name": "traffic sign",
+          "status": "OUT_OF_SCOPE",
+          "project_id": null,
+          "model_name": null,
+          "model_id": null,
+          "bbox_count": 34908,
+          "person_evaluation_ignore": false
+        }
+      ]
+    }
+  }
+}
