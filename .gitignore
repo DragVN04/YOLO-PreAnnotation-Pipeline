@@ -1,0 +1,7 @@
+/venv/
+/.venv/
+/.env
+/data/
+/outputs/
+/yolo26n.pt
+__pycache__/
