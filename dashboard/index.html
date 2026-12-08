@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#151c28">
+  <title>YOLO Pre-Annotation · MVP V1</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/dashboard.css?v=sidebar-2">
+  <script type="module" src="/static/dashboard.js?v=cvat-env"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Đến nội dung</a>
+  <header class="app-header">
+    <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true"></span> YOLO Pre-Annotation</a>
+    <span class="version">MVP V1 <span aria-hidden="true">/</span> Dashboard local</span>
+  </header>
+  <aside class="sidebar">
+    <nav aria-label="Điều hướng dashboard">
+      <div class="sidebar-group" role="group" aria-labelledby="workspace-nav-title">
+        <p class="nav-title" id="workspace-nav-title">Không gian làm việc</p>
+        <div class="sidebar-links">
+          <a href="#overview" data-page-link="overview">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>
+            </svg>
+            Tổng quan
+          </a>
+          <a href="#inference" data-page-link="inference">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 8v8m-4-4h8"/>
+            </svg>
+            Tạo nhãn mới
+          </a>
+          <a href="#runs" data-page-link="runs">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M3 12a9 9 0 1 0 2.6-6.4L3 8m0-5v5h5m4 0v5l3 2"/>
+            </svg>
+            Lịch sử chạy
+          </a>
+          <a href="#cvat" data-page-link="cvat">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M12 16V3m-5 5 5-5 5 5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
+            </svg>
+            Tích hợp CVAT
+          </a>
+        </div>
+      </div>
+      <div class="sidebar-group" role="group" aria-labelledby="analytics-nav-title">
+        <p class="nav-title" id="analytics-nav-title">Phân tích</p>
+        <div class="sidebar-links">
+          <a href="#dataset" data-page-link="dataset">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v14c0 1.7 3.1 3 7 3s7-1.3 7-3V5M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/>
+            </svg>
+            Dataset
+          </a>
+          <a href="#evaluation" data-page-link="evaluation">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M3 3v18h18M7 7h5m-5 5h11m-11 5h7"/>
+            </svg>
+            Evaluation
+          </a>
+          <a href="#calibration" data-page-link="calibration">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M3 5h4m4 0h10M3 12h11m4 0h3M3 19h6m4 0h8M7 3v4m7 3v4m-5 3v4"/>
+            </svg>
+            Calibration
+          </a>
+          <a href="#benchmark" data-page-link="benchmark">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <rect x="4" y="4" width="16" height="16" rx="3"/><path d="m7 13 3 3 4-7 3 4"/>
+            </svg>
+            Benchmark
+          </a>
+        </div>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      <p class="nav-title">Mô hình</p>
+      <strong id="workspace-name">Pipeline local</strong>
+      <span id="workspace-classes"></span>
+    </div>
+  </aside>
+
+  <main id="main" tabindex="-1">
+    <section data-page="overview">
+      <header class="page-heading">
+        <h1 tabindex="-1">Tổng quan dự án</h1>
+        <p>Gán nhãn trước cho ảnh giao thông bằng YOLO và hiệu chỉnh trên CVAT.</p>
+      </header>
+      <div id="overview-metrics" aria-live="polite"></div>
+      <section class="panel">
+        <h2>Quy trình gán nhãn</h2>
+        <p class="muted">Calibration dùng ground truth để chọn ngưỡng confidence cho các lần inference tiếp theo.</p>
+        <ol class="workflow">
+          <li><a href="#dataset">Dataset</a></li>
+          <li><a href="#inference">Inference</a></li>
+          <li><a href="#inference">Pre-label</a></li>
+          <li><a href="#cvat">Hiệu chỉnh CVAT</a></li>
+          <li class="workflow-results"><a href="#evaluation">Evaluation</a><a href="#benchmark">Benchmark</a></li>
+        </ol>
+      </section>
+      <section class="panel">
+        <h2>Thao tác nhanh</h2>
+        <div class="actions overview-actions">
+          <a class="button primary" href="#inference">Chạy pre-label</a>
+          <a class="button" href="#benchmark">Xem benchmark</a>
+          <a class="button" href="#cvat">Xuất nhãn &amp; CVAT</a>
+        </div>
+        <dl id="overview-status" class="overview-status"></dl>
+      </section>
+    </section>
+
+    <section data-page="dataset" hidden>
+      <header class="page-heading">
+        <h1 tabindex="-1">Dataset</h1>
+        <p>Ánh xạ lớp và phân bố ground truth trong các split đã thống kê.</p>
+      </header>
+      <div id="dataset-content" aria-live="polite"></div>
+    </section>
+
+    <section data-page="inference" hidden>
+      <header class="page-heading">
+        <h1 tabindex="-1">Inference</h1>
+        <p>Chọn ảnh, chạy YOLO và xem bbox, class cùng confidence của từng pre-label.</p>
+      </header>
+      <div class="inference-layout">
+        <div class="stack">
+          <section class="panel">
+            <h2>Cấu hình lần chạy</h2>
+            <dl id="model-config" class="details"></dl>
+            <form id="run-form">
+              <label>Tên lần chạy <input name="name" maxlength="80" placeholder="Demo mentor" autocomplete="off"></label>
+              <label>Nguồn ảnh <select name="source" id="source" required></select></label>
+              <label>Giới hạn ảnh <input name="image_limit" id="image-limit" type="number" value="10" min="1" max="100" required></label>
+              <button class="button primary" id="start" disabled type="submit">Chạy pre-label <span aria-hidden="true">→</span></button>
+              <label class="check"><input id="send" type="checkbox" disabled> Tự động gửi kết quả sang CVAT</label>
+            </form>
+            <p id="form-error" class="message error" role="alert" hidden></p>
+          </section>
+          <section id="run-detail" class="panel" aria-label="Kết quả lần chạy"></section>
+          <section id="runs" class="panel history" aria-labelledby="history-heading">
+            <div class="section-header"><h2 id="history-heading" tabindex="-1">Lịch sử chạy</h2><span id="run-count" class="muted"></span></div>
+            <div id="run-list"></div>
+          </section>
+        </div>
+
+        <div class="stack">
+          <section id="gallery" class="panel" aria-labelledby="gallery-title" hidden>
+            <div class="section-header"><h2 id="gallery-title">Xem trước prediction</h2><span id="image-position" class="muted"></span></div>
+            <p id="gallery-error" class="message" aria-live="polite" hidden></p>
+            <div id="gallery-content" hidden>
+              <div class="image-navigation">
+                <button class="button icon-button" id="previous-image" type="button" aria-label="Ảnh trước">‹</button>
+                <label class="sr-only" for="image-select">Ảnh trong lần chạy</label>
+                <select id="image-select"></select>
+                <button class="button icon-button" id="next-image" type="button" aria-label="Ảnh tiếp theo">›</button>
+              </div>
+              <div id="thumbnails" class="thumbnails" aria-label="Ảnh xem nhanh"></div>
+              <div id="preview" class="preview"></div>
+              <p id="image-message" class="message" aria-live="polite" hidden></p>
+              <div id="prediction-controls" class="prediction-controls" hidden>
+                <label class="check"><input id="toggle-boxes" type="checkbox" checked> Bbox</label>
+                <label class="check"><input id="toggle-labels" type="checkbox" checked> Nhãn &amp; confidence</label>
+                <label class="filter-label">Lớp <select id="class-filter"><option value="">Tất cả</option></select></label>
+              </div>
+            </div>
+          </section>
+          <section id="detection-panel" class="panel" aria-labelledby="detection-heading" hidden>
+            <div class="section-header"><h2 id="detection-heading">Detections</h2><span id="detection-count" class="muted"></span></div>
+            <div id="detections"></div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <section data-page="cvat" hidden>
+      <header class="page-heading">
+        <h1 tabindex="-1">Xuất nhãn &amp; CVAT</h1>
+        <p>Tải gói YOLO offline hoặc gửi lần chạy đã hoàn tất để hiệu chỉnh trên CVAT.</p>
+      </header>
+      <div class="two-column">
+        <section class="panel stack">
+          <h2>Kết quả để xuất</h2>
+          <label class="field">Lần chạy đã hoàn tất <select id="cvat-run"></select></label>
+          <div id="cvat-export"></div>
+        </section>
+        <section class="panel stack">
+          <h2>Gửi sang CVAT</h2>
+          <p id="connection" class="muted">Đang đọc cấu hình…</p>
+          <div id="cvat-actions"></div>
+          <p id="cvat-error" class="message error" role="alert" hidden></p>
+          <details>
+            <summary>Nhập và xuất trong CVAT</summary>
+            <ol class="instructions">
+              <li>Với gói offline, tạo task từ ZIP ảnh và khai báo lớp theo <code>data.yaml</code> trong gói YOLO.</li>
+              <li>Chọn <strong>Upload annotations</strong> với định dạng <strong>Ultralytics YOLO Detection 1.0</strong>, rồi chọn gói YOLO.</li>
+              <li>Sau khi sửa nhãn, xuất <strong>CVAT for images 1.1</strong>. Với pilot, lưu bản Manual và AI-assisted lần lượt thành <code>outputs/cvat_pilot/exports/manual_label.zip</code> và <code>pre_label.zip</code>.</li>
+            </ol>
+          </details>
+        </section>
+      </div>
+    </section>
+
+    <section data-page="evaluation" hidden>
+      <header class="page-heading">
+        <h1 tabindex="-1">Evaluation</h1>
+        <p>Chất lượng baseline trước khi người gán nhãn hiệu chỉnh.</p>
+      </header>
+      <section class="panel report-picker" data-report="evaluation"></section>
+      <div id="report-evaluation" class="stack" aria-live="polite"></div>
+      <section class="panel report-picker" data-report="qa"></section>
+      <div id="report-qa" aria-live="polite"></div>
+    </section>
+
+    <section data-page="calibration" hidden>
+      <header class="page-heading">
+        <h1 tabindex="-1">Calibration</h1>
+        <p>So sánh ngưỡng confidence trên tập validation độc lập và xem kết quả chọn ngưỡng.</p>
+      </header>
+      <section class="panel report-picker" data-report="validation"></section>
+      <div id="report-validation" class="stack" aria-live="polite"></div>
+      <section class="panel report-picker" data-report="calibration"></section>
+      <div id="report-calibration" class="stack" aria-live="polite"></div>
+    </section>
+
+    <section data-page="benchmark" hidden>
+      <header class="page-heading">
+        <h1 tabindex="-1">Kết quả Benchmark</h1>
+        <p>Manual và AI-assisted trên bộ pilot. Kết quả dành cho đánh giá thử nghiệm.</p>
+      </header>
+      <section class="panel report-picker compact" data-report="benchmark"></section>
+      <div id="report-benchmark" class="stack" aria-live="polite"></div>
+    </section>
+
+    <p id="api-error" class="message error" role="status" hidden></p>
+    <p id="run-announcement" class="sr-only" aria-live="polite"></p>
+  </main>
+</body>
+</html>
