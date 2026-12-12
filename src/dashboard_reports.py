@@ -1,13 +1,15 @@
 """Read existing pipeline reports through a fixed catalog of public artifacts."""
 
 import csv
+from datetime import datetime, timedelta, timezone
 import json
 from math import isfinite
 from pathlib import PurePosixPath
 import re
 
+from scripts.evaluate import read_ground_truth, score_dataset
 from src.dashboard_runs import inside
-from src.evaluation_io import taxonomy_rows
+from src.evaluation_io import read_inference_summary, read_predictions, taxonomy_rows
 
 
 QUALITY = ("ground_truth_boxes", "predicted_boxes", "tp", "fp", "fn", "precision", "recall", "f1", "mean_tp_iou")
@@ -39,6 +41,8 @@ CATALOG = {
 }
 REPORT_SUFFIX = r"(?:_[0-9]{8}-[0-9]{6})?"
 ARM_IDS = {"manual", "ai_assisted"}
+REPORT_TIME_ZONE = timezone(timedelta(hours=7))
+REPORT_READ_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, csv.Error)
 
 
 def safe_path(path):
@@ -72,6 +76,32 @@ def number(value):
 
 def metrics(row, fields):
     return {key: number(row.get(key)) for key in fields}
+
+
+def report_date(data, timestamp, artifact):
+    for key in ("generated_at", "created_at"):
+        value = data.get(key)
+        if isinstance(value, str):
+            try:
+                date = datetime.fromisoformat(value)
+                return date.replace(tzinfo=date.tzinfo or REPORT_TIME_ZONE).astimezone(REPORT_TIME_ZONE), "metadata"
+            except ValueError:
+                pass
+    if timestamp:
+        try:
+            return datetime.strptime(timestamp, "%Y%m%d-%H%M%S").replace(tzinfo=REPORT_TIME_ZONE), "folder"
+        except ValueError:
+            pass
+    return datetime.fromtimestamp(artifact.stat().st_mtime, REPORT_TIME_ZONE), "file"
+
+
+def model_name(inference):
+    weights = inference.get("weights")
+    if isinstance(weights, str):
+        model = PurePosixPath(weights.replace("\\", "/")).stem
+        if re.fullmatch(r"[\w.-]{1,100}", model):
+            return re.sub(r"^yolo", "YOLO", model, flags=re.IGNORECASE)
+    return None
 
 
 def csv_rows(path, text_fields, numeric_fields, *, optional=False, timing_fields=()):
@@ -127,12 +157,22 @@ class Reports:
     def catalog(self):
         result = {kind: [] for kind in CATALOG}
         for kind, (prefix, _, _) in CATALOG.items():
-            for candidate in sorted(self.root.glob(prefix + "*"), key=lambda path: path.name):
+            for candidate in self.root.glob(prefix + "*"):
                 try:
-                    self.directory(kind, candidate.name)
-                except FileNotFoundError:
+                    report = self.read(kind, candidate.name)
+                except REPORT_READ_ERRORS:
                     continue
-                result[kind].append(self.provenance(candidate.name))
+                image_count = report["metadata"]["image_count"]
+                if type(image_count) is not int or image_count < 1:
+                    continue
+                if kind == "evaluation" and any(
+                    type(report["micro"][key]) is not int or report["micro"][key] < 0
+                    for key in QUALITY[:5]
+                ):
+                    continue
+                result[kind].append({key: report[key] for key in
+                                     ("id", "source", "timestamp", "reported_at", "date_source", "metadata")})
+            result[kind].sort(key=lambda report: (report["reported_at"], report["id"]), reverse=True)
         return result
 
     @staticmethod
@@ -173,11 +213,88 @@ class Reports:
 
     def read(self, kind, report_id):
         directory = self.directory(kind, report_id)
-        data = json_object(directory, CATALOG[kind][1])
+        primary = CATALOG[kind][1]
+        data = json_object(directory, primary)
         readers = {"evaluation": evaluation, "qa": self.qa, "calibration": calibration,
                    "validation": validation, "benchmark": benchmark}
         artifacts = [key for key, relative in CATALOG[kind][2].items() if inside(directory, relative).is_file()]
-        return {**self.provenance(report_id), "artifacts": artifacts, **readers[kind](directory, data)}
+        report = {**self.provenance(report_id), "artifacts": artifacts, **readers[kind](directory, data)}
+        date, source = report_date(data, report["timestamp"], inside(directory, primary))
+        report.update(reported_at=date.isoformat(timespec="seconds"), date_source=source,
+                      metadata=self.report_metadata(kind, directory, data, report))
+        if kind == "evaluation":
+            report["cohort_size"] = report["total_images"]
+            report["can_select_images"] = self.evaluation_inputs(report) is not None
+        return report
+
+    def referenced_inference(self, path):
+        path = safe_path(path)
+        if path and path.startswith("outputs/") and path.endswith("/inference_summary.json"):
+            try:
+                parent, name = path.removeprefix("outputs/").rsplit("/", 1)
+                return json_object(inside(self.root, parent), name, optional=True)
+            except REPORT_READ_ERRORS:
+                pass
+        return {}
+
+    def report_metadata(self, kind, directory, data, report):
+        image_count = report.get("total_images")
+        inference = {}
+        thresholds = {}
+        if kind == "evaluation":
+            inference = data["configuration"].get("inference") or {}
+        elif kind == "validation":
+            config = json_object(directory, "validation_config.json")
+            inference = config.get("inference") or {}
+            counts = {row["total_images"] for row in report["rows"]}
+            image_count = next(iter(counts)) if len(counts) == 1 else None
+            thresholds = {row["configuration"]: row["global_threshold"] for row in report["rows"]}
+        elif kind == "calibration":
+            inference = data.get("inference") or {}
+            thresholds = {"global": (report["global"] or {}).get("global_threshold"),
+                          "per_class": (report["per_class"] or {}).get("global_threshold")}
+        elif kind == "benchmark":
+            inference = self.referenced_inference((data.get("inference_reference") or {}).get("file"))
+            counts = [row["images"] for row in report["rows"]]
+            image_count = sum(counts) if all(count is not None for count in counts) else None
+        elif kind == "qa" and report["prediction"]:
+            inference = self.referenced_inference(report["prediction"] + "/inference_summary.json")
+        profile = report.get("confidence_profile") or confidence(
+            data.get("confidence") if kind == "benchmark" else inference.get("confidence_profile"))
+        if kind == "calibration":
+            profile = report["per_class"]
+        threshold = data.get("inference_confidence_threshold") if kind == "qa" else inference.get("confidence_threshold")
+        return {"model": model_name(inference), "image_count": image_count, "confidence": number(threshold),
+                "confidence_profile": profile, "thresholds": thresholds, "iou": report["iou"]}
+
+    def evaluation_inputs(self, report):
+        prediction = report["prediction"]
+        ground_truth = report["ground_truth"]
+        if not all(path and path.startswith("outputs/") for path in (prediction, ground_truth)):
+            return None
+        try:
+            pred_dir = inside(self.root, prediction.removeprefix("outputs/"))
+            gt_dir = inside(self.root, ground_truth.removeprefix("outputs/"))
+            if (inside(pred_dir, "inference_summary.json").is_file() and inside(pred_dir, "labels").is_dir()
+                    and inside(gt_dir, "gt_summary.json").is_file() and inside(gt_dir, "labels").is_dir()):
+                return pred_dir, gt_dir
+        except FileNotFoundError:
+            return None
+        return None
+
+    def score_evaluation_subset(self, report, inputs, image_limit, mapper):
+        pred_dir, gt_dir = inputs
+        ground_truth, _ = read_ground_truth(gt_dir, mapper)
+        if len(ground_truth) != report["cohort_size"]:
+            raise ValueError("Ground truth count does not match the evaluation report")
+        inference = read_inference_summary(pred_dir, mapper)
+        predictions, has_confidence = read_predictions(pred_dir, list(ground_truth), mapper, inference)
+        names = sorted(ground_truth, key=lambda name: (name.casefold(), name))[:image_limit]
+        overall, classes, images, _ = score_dataset(
+            {name: predictions[name] for name in names}, {name: ground_truth[name] for name in names},
+            mapper, report["iou"], has_confidence,
+        )
+        return {**report, **overall, "classes": classes, "images": images, "artifacts": []}
 
     def qa(self, directory, data):
         return {"images": [row for row, _ in self.qa_rows(directory)],

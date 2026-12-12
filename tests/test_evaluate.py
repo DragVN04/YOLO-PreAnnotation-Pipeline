@@ -8,6 +8,7 @@ from PIL import Image
 
 from scripts.evaluate import evaluate, score_dataset
 from scripts.prepare_gt import normalize_box, prepare_ground_truth, read_annotations
+from src.dashboard_reports import Reports
 from src.evaluation_io import Box, read_yolo_labels, write_json
 from src.evaluation_metrics import analyze_errors, average_precision_50, intersection_over_union, match_image
 from src.taxonomy_mapper import TaxonomyMapper
@@ -162,6 +163,31 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(result["map50"], 1)
         with (self.output / "per_image_metrics.csv").open(newline="") as handle:
             self.assertEqual([row["image"] for row in csv.DictReader(handle)], ["a.jpg", "b.jpg"])
+
+    def test_baseline_subset_rescores_boxes_and_ap_for_the_selected_images(self):
+        label = {"category": "car", "box2d": {"x1": 0, "y1": 0, "x2": 80, "y2": 40}}
+        self.annotations.write_text(json.dumps([
+            {"name": "b.jpg", "labels": [label]}, {"name": "a.jpg", "labels": [label]},
+        ]), encoding="utf-8")
+        self.prepare()
+        baseline = evaluate(self.pred, self.gt, self.output, self.mapper)
+        baseline["configuration"].update(prediction_run="outputs/pred", ground_truth_dir="outputs/gt")
+        metrics_path = self.output / "baseline_metrics.json"
+        write_json(metrics_path, baseline)
+        saved = metrics_path.read_bytes()
+        reports = Reports(self.root)
+        original = reports.read("evaluation", "evaluation")
+        self.assertTrue(original["can_select_images"])
+        self.assertEqual(original["micro"]["recall"], 0.5)
+        subset = reports.score_evaluation_subset(original, reports.evaluation_inputs(original), 1, self.mapper)
+        self.assertEqual((subset["total_images"], subset["cohort_size"]), (1, 2))
+        self.assertEqual([row["image"] for row in subset["images"]], ["a.jpg"])
+        self.assertEqual(subset["micro"]["recall"], 1)
+        self.assertEqual(subset["map50"], 1)
+        car = next(row for row in subset["classes"] if row["class_name"] == "car")
+        self.assertEqual(car["ground_truth_boxes"], 1)
+        self.assertEqual(subset["artifacts"], [])
+        self.assertEqual(metrics_path.read_bytes(), saved)
 
     def test_missing_prediction_and_gt_files_fail_evaluation(self):
         self.prepare()

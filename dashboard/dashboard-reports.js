@@ -2,7 +2,10 @@ import { $, api, cards, download, escapeHtml as esc, hasNumber, notice, number, 
 
 const titles = { evaluation: 'Baseline đã lưu', qa: 'Đối chiếu trực quan GT và pre-label',
   validation: 'Validation độc lập', calibration: 'Tập chọn ngưỡng confidence', benchmark: 'Báo cáo pilot' };
-const reportDefaults = { benchmark: 'benchmark_20261206-181831' };
+const reportNames = { evaluation: 'Baseline', qa: 'Đối chiếu trực quan',
+  validation: 'Validation độc lập', calibration: 'Chọn ngưỡng confidence', benchmark: 'Pilot Manual / AI-assisted' };
+const reportDate = new Intl.DateTimeFormat('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Ho_Chi_Minh' });
 const profiles = { baseline: 'Baseline', global: 'Global', per_class: 'Per-class' };
 const arms = { manual: 'Manual', ai_assisted: 'AI-assisted' };
 const artifactNames = { report: 'Tải báo cáo Markdown', comparison: 'Tải bảng CSV', classes: 'CSV theo lớp',
@@ -18,13 +21,59 @@ const fields = { ground_truth_boxes: ['GT'], predicted_boxes: ['BBox'], tp: ['TP
   cost_reduction_pct: ['Giảm cost', points] };
 const qualityFields = ['ground_truth_boxes', 'predicted_boxes', 'tp', 'fp', 'fn', 'precision', 'recall', 'f1', 'mean_tp_iou'];
 const costFields = ['tp', 'fp', 'fn', 'precision', 'recall', 'f1', 'correction_cost'];
+const reviewMetrics = [
+  ['BBox pre-label', 'initial_boxes'], ['BBox đã hiệu chỉnh', 'final_boxes'],
+  ['Giữ nguyên', 'unchanged'], ['Chỉnh vị trí hoặc kích thước', 'adjusted'],
+  ['Đổi lớp', 'relabelled'], ['Chỉnh bbox và đổi lớp', 'adjusted_and_relabelled'],
+  ['Xóa', 'deleted'], ['Thêm', 'added'], ['Correction Rate', 'correction_rate_pct', points],
+];
 let catalog;
+let reviewRequest = 0;
 
 const field = key => [fields[key][0], row => (fields[key][1] || number)(row[key])];
 const classColumn = ['Lớp', row => row.class_name];
 
 function reportUrl(kind, id) {
   return '/api/reports/' + encodeURIComponent(kind) + '/' + encodeURIComponent(id);
+}
+
+function dateText(timestamp) {
+  const date = new Date(timestamp);
+  return timestamp && Number.isFinite(date.valueOf()) ? reportDate.format(date) : 'Chưa có ngày';
+}
+
+function reportOption(kind, report) {
+  const images = report.metadata.image_count;
+  return new Option(reportNames[kind] + ' · ' + number(images) + ' ảnh · ' + dateText(report.reported_at), report.id);
+}
+
+function reportGroup(label, kind, choices) {
+  const group = document.createElement('optgroup');
+  group.label = label;
+  group.append(...choices.map(report => reportOption(kind, report)));
+  return group;
+}
+
+function confidenceText(metadata) {
+  const thresholds = Object.entries(metadata.thresholds).filter(([, value]) => hasNumber(value));
+  if (thresholds.length) {
+    return thresholds.map(([name, value]) => profiles[name] + ' ' + number(value) +
+      (name === 'per_class' ? ' (fallback)' : '')).join(' · ');
+  }
+  const profile = metadata.confidence_profile;
+  if (profile?.mode === 'per_class') return 'Theo lớp · fallback ' + number(profile.global_threshold);
+  return number(profile?.global_threshold ?? metadata.confidence);
+}
+
+function renderReportSource(picker, report) {
+  $('.provenance', picker).textContent = (report.date_source === 'file' ? 'Ngày cập nhật tệp · ' : 'Ngày thực hiện · ') +
+    dateText(report.reported_at);
+  const metadata = report.metadata;
+  $('.report-metadata', picker).innerHTML = [
+    ['Model', metadata.model ?? 'N/A'], ['Số ảnh trong báo cáo', number(metadata.image_count)],
+    ['Confidence', confidenceText(metadata)], ['IoU threshold', number(metadata.iou)],
+  ].map(([label, value]) => '<div><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>').join('');
+  $('.report-source code', picker).textContent = report.source;
 }
 
 function context(...parts) {
@@ -65,11 +114,14 @@ function renderEvaluation(report, target) {
   const micro = report.micro;
   const columns = [['Phạm vi', row => row.scope], ...qualityFields.map(field), ['mAP50', row => percent(row.map50)]];
   const sorted = report.images || [];
+  const subset = report.total_images < report.cohort_size;
   target.innerHTML =
     cards([['Precision micro', percent(micro.precision), number(micro.tp) + ' TP'],
       ['Recall micro', percent(micro.recall), number(micro.fn) + ' FN'],
       ['F1 micro', percent(micro.f1), number(report.total_images) + ' ảnh · IoU ' + number(report.iou)]]) +
-    panel('Kết quả tổng thể', context(report.prediction && 'Predictions ' + report.prediction,
+    panel(subset ? 'Kết quả tập ảnh đã chọn' : 'Kết quả tổng thể',
+      context(subset && number(report.total_images) + ' / ' + number(report.cohort_size) + ' ảnh đầu theo tên',
+      report.prediction && 'Predictions ' + report.prediction,
       report.ground_truth && 'GT ' + report.ground_truth, 'Ngưỡng confidence ' + number(report.inference.confidence_threshold),
       'Kích thước inference ' + number(report.inference.imgsz), 'Ảnh không có prediction ' + number(report.images_without_predictions)) +
       table(columns, [{ scope: 'Micro', ...micro, map50: report.map50 }, { scope: 'Macro', ...report.macro }]) +
@@ -79,7 +131,7 @@ function renderEvaluation(report, target) {
     panel('Theo ảnh', '<div class="sort-controls"><span class="muted">' + number(sorted.length) +
       ' bản ghi</span><label class="filter-label">Sắp xếp <select id="evaluation-sort"><option value="fn">FN giảm dần</option>' +
       '<option value="fp">FP giảm dần</option><option value="image">Tên ảnh</option></select></label></div><div id="evaluation-rows"></div>') +
-    panel('Tải artifact Evaluation', links('evaluation', report, ['report', 'classes', 'images']));
+    (subset ? '' : panel('Tải artifact Evaluation', links('evaluation', report, ['report', 'classes', 'images'])));
   const renderRows = () => {
     const key = $('#evaluation-sort').value;
     const ordered = [...sorted].sort((a, b) => key === 'image' ? a.image.localeCompare(b.image) :
@@ -89,6 +141,36 @@ function renderEvaluation(report, target) {
   };
   $('#evaluation-sort').addEventListener('change', renderRows);
   renderRows();
+}
+
+async function loadReviewEvaluation(runId) {
+  const request = ++reviewRequest;
+  const section = $('#review-evaluation');
+  const content = $('#review-evaluation-content');
+  section.hidden = !runId;
+  if (!runId) {
+    content.replaceChildren();
+    return;
+  }
+  if (!/^[a-f0-9]{32}$/i.test(runId)) {
+    content.innerHTML = notice('Mã lượt chạy không hợp lệ.', 'error');
+    return;
+  }
+  content.innerHTML = notice('Đang đọc kết quả đánh giá…');
+  try {
+    const { annotation, image_count: imageCount } = await api('/api/runs/' + encodeURIComponent(runId) + '/review');
+    if (request !== reviewRequest) return;
+    const scores = annotation?.evaluation;
+    const task = annotation?.task_id;
+    content.innerHTML = context('Run ' + runId, number(imageCount) + ' ảnh', task ? 'CVAT Task #' + task : null) +
+      (scores ? table([['Chỉ số', metric => metric[0]], ['Kết quả', ([, key, format = number]) => format(scores[key])]],
+        reviewMetrics, { label: 'Kết quả đối chiếu nhãn' }) +
+        context('Ngưỡng ghép IoU ' + number(scores.match_iou), 'Dung sai ' + number(scores.tolerance_px) + ' px mỗi cạnh') :
+        notice('Lượt chạy này chưa có kết quả đánh giá CVAT.') +
+        '<a class="button" href="#cvat">Mở Tích hợp CVAT</a>');
+  } catch (error) {
+    if (request === reviewRequest) content.innerHTML = notice(error.message, 'error');
+  }
 }
 
 function renderQa(report, target) {
@@ -220,29 +302,56 @@ async function loadReport(kind) {
       return;
     }
     picker.innerHTML = '<div><h2>' + esc(titles[kind]) + '</h2><p class="provenance"></p></div>' +
-      '<label class="field">Nguồn báo cáo <select></select></label>';
+      '<label class="field">Nguồn báo cáo <select></select></label>' +
+      '<dl class="report-metadata" aria-live="polite"></dl>' +
+      '<details class="report-source"><summary>Đường dẫn báo cáo</summary><code></code></details>';
     const select = $('select', picker);
-    choices.forEach(row => select.add(new Option(row.id, row.id)));
-    if (choices.some(row => row.id === reportDefaults[kind])) select.value = reportDefaults[kind];
+    const [latest, ...history] = choices;
+    select.append(reportGroup('Báo cáo mới nhất', kind, [latest]));
+    if (history.length) select.append(reportGroup(kind === 'evaluation' ? 'Lịch sử đánh giá' : 'Lịch sử báo cáo', kind, history));
+    select.value = latest.id;
+    const scope = kind === 'evaluation' ? $('#evaluation-scope') : null;
+    const size = scope?.querySelector('#evaluation-image-count');
     let request = 0;
-    async function selectReport() {
+    async function selectReport(imageLimit) {
       const mark = ++request;
       const choice = choices.find(row => row.id === select.value);
-      $('.provenance', picker).textContent = choice.source + (choice.timestamp ? ' · ' + choice.timestamp : '');
-      target.innerHTML = notice('Đang đọc báo cáo đã lưu…');
+      renderReportSource(picker, choice);
+      const recalculate = imageLimit !== undefined;
+      if (scope) {
+        $('button', scope).disabled = true;
+        if (!recalculate) scope.hidden = true;
+      }
+      target.innerHTML = notice(recalculate ? 'Đang tính lại kết quả cho số ảnh đã chọn…' : 'Đang đọc báo cáo đã lưu…');
       try {
-        const data = await api(reportUrl(kind, choice.id));
-        if (mark === request) renderers[kind](data, target);
+        const data = await api(reportUrl(kind, choice.id) + (recalculate ? '?image_limit=' + imageLimit : ''));
+        if (mark !== request) return;
+        if (scope && hasNumber(data.cohort_size) && data.cohort_size > 0) {
+          scope.hidden = false;
+          size.max = data.cohort_size;
+          size.value = data.total_images;
+          size.disabled = !data.can_select_images;
+          $('#evaluation-scope-help').textContent = data.can_select_images ?
+            'Nguồn này có ' + number(data.cohort_size) + ' ảnh. Dashboard chọn ảnh đầu tiên theo thứ tự tên.' :
+            'Nguồn này có ' + number(data.cohort_size) + ' ảnh. Cần prediction và ground truth gốc để đổi số ảnh.';
+        }
+        renderers[kind](data, target);
       } catch (error) {
         if (mark === request) target.innerHTML = notice(error.message, 'error');
+      } finally {
+        if (scope && mark === request) $('button', scope).disabled = size.disabled;
       }
     }
-    select.addEventListener('change', selectReport);
+    select.addEventListener('change', () => selectReport());
+    scope?.addEventListener('submit', event => {
+      event.preventDefault();
+      if (scope.reportValidity()) selectReport(size.valueAsNumber);
+    });
     await selectReport();
   } catch (error) {
     delete picker.dataset.initialized;
     target.innerHTML = notice(error.message, 'error');
-    $('.muted', picker).textContent = 'Không đọc được danh sách báo cáo.';
+    picker.innerHTML = '<h2>' + esc(titles[kind]) + '</h2><p class="muted">Không đọc được danh sách báo cáo.</p>';
   }
 }
 
@@ -283,7 +392,15 @@ async function loadDataset() {
   }
 }
 
-export function showReports(page) {
+export function showReports(page, runId) {
+  loadReviewEvaluation(page === 'evaluation' ? runId : null);
+  if (page === 'evaluation') {
+    $('#evaluation-baseline').hidden = Boolean(runId);
+    $('#evaluation-description').textContent = runId ?
+      'Kết quả đối chiếu nhãn đã hiệu chỉnh cho lượt chạy đã chọn.' :
+      'Đánh giá pre-label của YOLO trên bộ ảnh có ground truth.';
+    if (runId) return;
+  }
   if (page === 'dataset') return loadDataset();
   const views = { evaluation: ['evaluation', 'qa'], calibration: ['validation', 'calibration'], benchmark: ['benchmark'] };
   return Promise.all((views[page] || []).map(loadReport));

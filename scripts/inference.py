@@ -114,95 +114,77 @@ def export_predictions(results, images: list[Path], stage: Path, class_ids: dict
     return class_counts, images_with_boxes, most_raw_boxes
 
 
-def run(args: argparse.Namespace) -> dict:
-    from src.confidence import load_policy
-    from src.taxonomy_mapper import TaxonomyMapper
+class InferenceEngine:
+    """Load YOLO once and write the same prediction format for each batch of work."""
 
-    source, weights, output = (path.resolve() for path in (args.source, args.weights, args.output_dir))
-    if not source.exists():
-        raise FileNotFoundError(f"Image source does not exist: {source}")
-    if weights.suffix.lower() != ".pt" or not weights.is_file():
-        raise ValueError(f"Expected an existing local .pt checkpoint: {weights}")
-    if output.is_relative_to(RAW_ROOT.resolve()) or (source.is_dir() and output.is_relative_to(source)):
-        raise ValueError(f"Output must be outside data/raw and the source directory: {output}")
-    if output.exists():
-        raise FileExistsError(f"Output already exists. Choose a new --output-dir: {output}")
+    def __init__(self, weights, mapper, *, imgsz, batch, device, conf, policy=None):
+        if weights.suffix.lower() != ".pt" or not weights.is_file():
+            raise ValueError(f"Expected an existing local .pt checkpoint: {weights}")
+        import torch
+        from ultralytics import YOLO, __version__ as ultralytics_version
 
-    import torch
-    from ultralytics import YOLO, __version__ as ultralytics_version
-    from ultralytics.data.utils import IMG_FORMATS
+        self.weights = weights
+        self.mapper = mapper
+        self.imgsz = imgsz
+        self.batch = batch
+        self.policy = policy
+        self.class_ids = {entry.model_id: entry.project_id for entry in mapper.classes}
+        self.conf = conf if policy is None else policy.minimum(list(self.class_ids.values()))
+        self.device = device if device != "auto" else ("0" if torch.cuda.is_available() else "cpu")
+        self.ultralytics_version = ultralytics_version
+        self.torch_version = str(torch.__version__)
+        with weights.open("rb") as handle:
+            self.weights_sha256 = file_digest(handle, "sha256").hexdigest()
+        self.model = YOLO(str(weights))
+        if self.model.task != "detect":
+            raise ValueError(f"Expected detection weights, got model task {self.model.task!r}")
+        name_errors = mapper.validate_model_names(self.model.names)
+        if name_errors:
+            raise ValueError(f"Checkpoint classes do not match the COCO taxonomy: {'; '.join(name_errors[:5])}")
 
-    limit = None if args.all_images else args.max_images
-    image_list = getattr(args, "image_list", None)
-    images, available = select_images(source, IMG_FORMATS, limit, image_list)
-    mapper = TaxonomyMapper()
-    class_ids = {entry.model_id: entry.project_id for entry in mapper.classes}
-    config_path = getattr(args, "confidence_config", None)
-    policy = load_policy(config_path, mapper) if config_path else None
-    conf = args.conf if policy is None else policy.minimum(list(class_ids.values()))
-    device = args.device if args.device != "auto" else ("0" if torch.cuda.is_available() else "cpu")
-    started = perf_counter()
-    model = YOLO(str(weights))
-    if model.task != "detect":
-        raise ValueError(f"Expected detection weights, got model task {model.task!r}")
-    name_errors = mapper.validate_model_names(model.names)
-    if name_errors:
-        raise ValueError(f"Checkpoint classes do not match the COCO taxonomy: {'; '.join(name_errors[:5])}")
-
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=output.parent) as temp:
-        # A manifest applies the image limit before the first batch is decoded.
-        manifest = Path(temp) / "images.txt"
+    def predict(self, images, stage):
+        started = perf_counter()
+        manifest = stage / "input.tmp.txt"
         manifest.write_text("\n".join(str(image) for image in images), encoding="utf-8")
-        stage = Path(temp) / "prelabels"
-        stage.mkdir()
         (stage / "images.txt").write_text("\n".join(image.name for image in images) + "\n", encoding="utf-8")
-        results = model.predict(
-            source=str(manifest),
-            classes=list(class_ids),
-            conf=conf,
-            imgsz=args.imgsz,
-            batch=args.batch,
-            stream=True,
-            device=device,
-            save=False,
-            verbose=False,
-        )
         try:
-            class_counts, images_with_boxes, most_raw_boxes = export_predictions(results, images, stage, class_ids, policy)
+            results = self.model.predict(
+                source=str(manifest), classes=list(self.class_ids), conf=self.conf, imgsz=self.imgsz,
+                batch=self.batch, stream=True, device=self.device, save=False, verbose=False,
+            )
+            try:
+                class_counts, images_with_boxes, most_raw_boxes = export_predictions(
+                    results, images, stage, self.class_ids, self.policy)
+            finally:
+                results.close()
         finally:
-            results.close()
+            manifest.unlink(missing_ok=True)
 
-        predictor = model.predictor
+        predictor = self.model.predictor
         backend = predictor.model
-        head = model.model.model[-1]
+        head = self.model.model.model[-1]
         postprocess = {key: getattr(predictor.args, key) for key in ("iou", "max_det", "agnostic_nms", "classes",
                                                                     "augment", "rect")}
         postprocess.update(end2end=bool(getattr(backend, "end2end", False)), fp16=bool(backend.fp16),
                            head_max_det=getattr(head, "max_det", None),
                            head_agnostic_nms=bool(getattr(head, "agnostic_nms", False)))
-        if policy and len({policy.threshold(class_id) for class_id in class_ids.values()}) > 1 and (
+        if self.policy and len({self.policy.threshold(class_id) for class_id in self.class_ids.values()}) > 1 and (
             postprocess["fp16"] or postprocess["agnostic_nms"] or postprocess["head_agnostic_nms"]
             or most_raw_boxes >= postprocess["max_det"]
         ):
             raise ValueError("Mixed per-class confidence requires FP32 class-aware postprocessing and a nonbinding max_det")
-        with weights.open("rb") as handle:
-            weights_sha256 = file_digest(handle, "sha256").hexdigest()
-        summary = {
-            "source": str(source),
-            "weights": str(weights),
-            "taxonomy_version": mapper.metadata["taxonomy_version"],
-            "device": device,
-            "confidence_threshold": conf,
+        return {
+            "weights": str(self.weights),
+            "taxonomy_version": self.mapper.metadata["taxonomy_version"],
+            "device": self.device,
+            "confidence_threshold": self.conf,
             "confidence_export": "unrounded",
-            "confidence_profile": policy.config(mapper) if policy else None,
-            "imgsz": args.imgsz,
-            "batch": args.batch,
-            "max_images": limit if image_list is None else len(images),
-            "images_available": available,
-            "ultralytics_version": ultralytics_version,
-            "torch_version": str(torch.__version__),
-            "weights_sha256": weights_sha256,
+            "confidence_profile": self.policy.config(self.mapper) if self.policy else None,
+            "imgsz": self.imgsz,
+            "batch": self.batch,
+            "ultralytics_version": self.ultralytics_version,
+            "torch_version": self.torch_version,
+            "weights_sha256": self.weights_sha256,
             "postprocess": postprocess,
             "images_processed": len(images),
             "images_with_predictions": images_with_boxes,
@@ -211,10 +193,42 @@ def run(args: argparse.Namespace) -> dict:
             "classes": [
                 {"project_id": entry.project_id, "bdd_name": entry.bdd_name,
                  "model_name": entry.model_name, "predictions": class_counts[entry.project_id]}
-                for entry in mapper.classes
+                for entry in self.mapper.classes
             ],
             "wall_time_seconds": round(perf_counter() - started, 3),
         }
+
+
+def run(args: argparse.Namespace) -> dict:
+    from src.confidence import load_policy
+    from src.taxonomy_mapper import TaxonomyMapper
+
+    source, weights, output = (path.resolve() for path in (args.source, args.weights, args.output_dir))
+    if not source.exists():
+        raise FileNotFoundError(f"Image source does not exist: {source}")
+    if output.is_relative_to(RAW_ROOT.resolve()) or (source.is_dir() and output.is_relative_to(source)):
+        raise ValueError(f"Output must be outside data/raw and the source directory: {output}")
+    if output.exists():
+        raise FileExistsError(f"Output already exists. Choose a new --output-dir: {output}")
+
+    from ultralytics.data.utils import IMG_FORMATS
+
+    limit = None if args.all_images else args.max_images
+    image_list = getattr(args, "image_list", None)
+    images, available = select_images(source, IMG_FORMATS, limit, image_list)
+    mapper = TaxonomyMapper()
+    config_path = getattr(args, "confidence_config", None)
+    policy = load_policy(config_path, mapper) if config_path else None
+    started = perf_counter()
+    engine = InferenceEngine(weights, mapper, imgsz=args.imgsz, batch=args.batch,
+                             device=args.device, conf=args.conf, policy=policy)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as temp:
+        stage = Path(temp) / "prelabels"
+        stage.mkdir()
+        summary = engine.predict(images, stage)
+        summary.update(source=str(source), max_images=limit if image_list is None else len(images),
+                       images_available=available, wall_time_seconds=round(perf_counter() - started, 3))
         (stage / "inference_summary.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
         )

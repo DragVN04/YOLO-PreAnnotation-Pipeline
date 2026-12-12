@@ -16,12 +16,12 @@ export const percent = value => hasNumber(value) ? ratio.format(value) : N_A;
 export const points = value => percent(hasNumber(value) ? value / 100 : null);
 export const seconds = value => hasNumber(value) ? number(value) + ' giây' : N_A;
 
-export async function api(path, payload) {
+export async function api(path, payload, contentType = 'application/json') {
   const options = { cache: 'no-store' };
   if (payload !== undefined) {
     options.method = 'POST';
-    options.headers = { 'Content-Type': 'application/json' };
-    options.body = JSON.stringify(payload);
+    options.headers = { 'Content-Type': contentType };
+    options.body = contentType === 'application/json' ? JSON.stringify(payload) : payload;
   }
   const response = await fetch(path, options);
   if (!response.ok) {

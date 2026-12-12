@@ -1,0 +1,20 @@
+default_image_limit: 100
+default_chunk_size: 100
+max_chunk_size: 500
+default_batch_size: 8
+batch_sizes: [1, 2, 4, 8, 16]
+quick_image_limits: [10, 100, 500, 1000]
+large_run_confirmation: 1000
+random_seed: 42
+default_imgsz: 640
+image_sizes: [320, 640, 960, 1280]
+device: auto
+baseline_confidence: 0.25
+weights: yolo26n.pt
+per_class_profile: configs/calibrated_inference.yaml
+global_profile: outputs/calibration/global_inference.yaml
+min_free_disk_mib: 256
+max_image_pixels: 40000000
+max_image_mib: 64
+cvat_task_image_limit: 100
+gallery_page_size: 24
