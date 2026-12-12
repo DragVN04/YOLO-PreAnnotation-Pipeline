@@ -1,12 +1,12 @@
 confidence:
-  mode: per_class
-  global_threshold: 0.1
-  per_class:
-    person: 0.1
-    bike: 0.1
-    car: 0.1
-    motor: 0.1
-    bus: 0.1
-    train: 0.1
-    truck: 0.3
-    traffic light: 0.15
+   mode: per_class
+   global_threshold: 0.1
+   per_class:
+      person: 0.1
+      bike: 0.1
+      car: 0.1
+      motor: 0.1
+      bus: 0.1
+      train: 0.1
+      truck: 0.3
+      traffic light: 0.15
