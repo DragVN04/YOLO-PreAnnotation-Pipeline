@@ -14,20 +14,29 @@ Mở dashboard ở `127.0.0.1:8000` hoặc dùng `--port 8001` nếu cổng 8000
 
 Dữ liệu BDD100K, checkpoint và kết quả chạy nằm trên máy local. Với bản clone mới, đặt ảnh và checkpoint vào đúng vị trí rồi chạy các bước bên dưới để tạo artifact cho từng màn hình.
 
-### Chọn nguồn ảnh và thiết bị
+### Chọn nguồn ảnh và phạm vi xử lý
 
-- **BDD100K · Validation** là nguồn mặc định trên dashboard. Nguồn này đọc ảnh trong `data/raw/bdd100k/images/100k/val` và nhận tối đa 100 ảnh mỗi lần.
-- Với ảnh riêng, đặt `$env:DASHBOARD_IMAGES_DIR = 'D:\DuLieu\AnhDemo'` trước khi khởi động. Dashboard xét ảnh trực tiếp trong thư mục theo thứ tự tên. Để chạy đúng một ảnh cụ thể, đặt ảnh đó trong thư mục riêng và chọn giới hạn `1`.
-- YOLO dùng kích thước 640, batch 8, cấu hình Per-class trong `configs/calibrated_inference.yaml` và tự chọn CUDA hoặc CPU. Nếu GPU hết VRAM, giảm số ảnh hoặc đặt `$env:DASHBOARD_DEVICE = 'cpu'` rồi khởi động lại. Chạy thử một ảnh trước buổi demo.
+- **BDD100K · Validation** là nguồn mặc định nếu có ảnh. Dashboard đếm ảnh trực tiếp trong `data/raw/bdd100k/images/100k/{val,train,test}` và các thư mục con. **Pilot** dùng bộ ảnh AI-assisted trong `outputs/cvat_pilot/ai_assisted_images.zip`. Dashboard chỉ hiện nguồn có ảnh và báo nguồn nào có nhãn gốc tương ứng. Tạo nhãn YOLO dùng được cả với nguồn chưa có nhãn gốc.
+- Với ảnh riêng, đặt `$env:DASHBOARD_IMAGES_DIR = 'D:\DuLieu\AnhDemo'` trước khi khởi động. Thư mục ảnh được cấu hình trên máy chạy server. Để chọn đúng một ảnh, đặt ảnh đó vào thư mục riêng hoặc đặt biến này tới file ảnh và chọn giới hạn `1`.
+- Trong **Tạo nhãn mới**, bấm **Tạo nhãn** để mở hộp cấu hình. Chọn **Một phần dữ liệu** rồi nhập số ảnh, hoặc chọn **Toàn bộ dữ liệu** để dùng cả nguồn. Lượt chạy bắt đầu khi bấm **Bắt đầu tạo nhãn**. Theo cấu hình mặc định, lượt từ 1.000 ảnh cần xác nhận. Số ảnh mặc định là 100 hoặc số ảnh có sẵn nếu nguồn nhỏ hơn.
+- **Cài đặt nâng cao** cho phép chọn ảnh theo thứ tự đường dẫn hoặc ngẫu nhiên với seed. Lượt chạy lưu danh sách đã chọn và cấu hình hiệu lực trong `selection.json`. Khi nguồn và tham số lấy mẫu giống nhau, seed cho phép chọn lại cùng danh sách.
+
+### Lô xử lý và độ tin cậy
+
+Mặc định mỗi lô có tối đa 100 ảnh và YOLO xử lý nhóm tối đa 8 ảnh tại một thời điểm ở kích thước 640. Có thể đổi các mặc định và giới hạn trong [`configs/processing.yaml`](configs/processing.yaml). Nguồn dung lượng lớn cần ổ đĩa đủ để giữ snapshot, nhãn và CSV. Nếu GPU thiếu VRAM, giảm **YOLO batch**, giảm kích thước ảnh hoặc chọn **CPU**. `DASHBOARD_DEVICE=cpu` đặt mặc định CPU cho server.
+
+Worker dùng một model cho mỗi lượt, ghi checkpoint trong `chunks/` sau mỗi lô và cộng dồn tiến độ thực tế. Khi khởi động lại server với cùng `DASHBOARD_RUNS_DIR`, lượt đang chờ hoặc dở dang tiếp tục từ lô chưa lưu. Ảnh lỗi được ghi trong nhật ký. Nếu lỗi model hoặc thiếu dung lượng khiến lượt dừng, các lô đã lưu được tổng hợp khi còn đủ dung lượng. Kết quả dùng được hiện trong **Lịch sử chạy** với bbox và confidence. Khi dùng mũi tên để chuyển ảnh, dashboard tự tải nhóm ảnh kế tiếp, mặc định 24 ảnh mỗi nhóm. Lượt đã kết thúc một phần có thể tải nhãn của các ảnh đã xử lý.
+
+Mặc định dashboard áp dụng Per-class từ [`configs/calibrated_inference.yaml`](configs/calibrated_inference.yaml). Mục nâng cao còn có Baseline, ngưỡng tùy chọn và ngưỡng Global đã tối ưu khi có `outputs/calibration/global_inference.yaml` hợp lệ. Dashboard lưu cấu hình thực tế đã dùng vào từng lượt. Các báo cáo Evaluation, Calibration và Benchmark tiếp tục đọc artifact đã lưu riêng.
 
 ### Demo mentor trong 3–5 phút
 
-1. Mở **Tổng quan** để giới thiệu model, taxonomy và quy trình gán nhãn. Vào **Inference**, chọn **BDD100K · Validation**, đặt giới hạn `1` và bấm **Chạy pre-label**. Mở kết quả, chọn lớp hoặc bật/tắt bbox và nhãn. Với một lô nhiều ảnh, dùng thumbnail hoặc phím Tab đến các nút chuyển ảnh.
+1. Mở **Tổng quan** để giới thiệu model, taxonomy và quy trình gán nhãn. Vào **Tạo nhãn mới** và bấm **Tạo nhãn**. Chọn **BDD100K · Validation**, nhập **10** vào ô **Số ảnh cần xử lý** rồi bấm **Bắt đầu tạo nhãn**. Dùng ảnh thu nhỏ, mũi tên hai bên ảnh và bộ lọc lớp để trình bày bbox cùng confidence.
 2. Mở **Xuất nhãn & CVAT**. Tải **Gói YOLO cho CVAT**, **ZIP ảnh gốc**, nhãn YOLO 5 cột hoặc CSV confidence. Nếu đã chuẩn bị CVAT, chủ động bấm **Gửi sang CVAT** và đợi **Mở trong CVAT**. Nếu kết nối chưa sẵn sàng, trình bày cách nhập gói ZIP offline.
 3. Mở **Evaluation** để xem baseline, AP50/mAP50 nếu artifact có, rồi chọn ảnh QA đã lưu. Mục QA ghi riêng nguồn prediction và GT. Mở **Calibration**, so sánh Baseline, Global và Per-class trên tập validation độc lập. Correction Cost là ước lượng dựa trên trọng số FP/FN.
 4. Mở **Benchmark**, chọn báo cáo pilot và trình bày bảng Manual/AI-assisted, Correction Rate và F1 trước/sau hiệu chỉnh. Các ảnh trong hai nhánh khác nhau, cỡ mẫu nhỏ và Recall thấp, đặc biệt ở vật thể nhỏ. Time Saved của pilot đang là **N/A** vì log có dòng ước lượng và sai định dạng.
 
-Nếu cần demo offline hoặc thiếu checkpoint, mở một lượt **Đã pre-label** trong Lịch sử chạy và giới thiệu đây là kết quả đã lưu. Trong workspace này, run `8499b5d11677452788ceb502b59d9993` có snapshot inference hoàn tất. Lịch sử ghi nhận task CVAT đã được tạo trước lần lỗi kết nối, chưa có xác nhận tải ảnh hoặc nhập nhãn.
+Nếu cần demo offline hoặc thiếu checkpoint, bấm **Lịch sử chạy** ở thanh bên rồi chọn một lượt **Hoàn thành** để xem kết quả đã lưu.
 
 ### API và nguồn dữ liệu
 
@@ -44,9 +53,9 @@ Nếu cần demo offline hoặc thiếu checkpoint, mở một lượt **Đã pr
 ### File thay đổi cho MVP V1
 
 - `dashboard/index.html`, `dashboard/dashboard.css`, `dashboard/dashboard.js`, `dashboard/dashboard-ui.js`, `dashboard/dashboard-reports.js` dựng giao diện, điều hướng, gallery, bbox và các màn hình báo cáo.
-- `scripts/dashboard.py`, `src/dashboard_runs.py`, `src/dashboard_reports.py` điều phối run, đọc snapshot và artifact, cung cấp API xem ảnh và xuất ZIP.
+- `scripts/dashboard.py`, `scripts/inference.py`, `src/dataset_selector.py`, `src/batch_manager.py`, `src/dashboard_runs.py` và `configs/processing.yaml` triển khai nguồn ảnh, xử lý theo lô, checkpoint, phân trang và xuất ZIP.
 - `src/evaluation_io.py`, `src/cvat_publish.py` dùng chung bộ nối confidence theo dòng nhãn và kiểm tra dữ liệu task/link CVAT.
-- `tests/test_dashboard.py`, `requirements.txt`, `README.md` bổ sung kiểm thử API, dependency TestClient và hướng dẫn demo.
+- `tests/test_dashboard.py`, `tests/test_dataset_selector.py` và `tests/test_batch_manager.py` kiểm thử API, nguồn ảnh, checkpoint và tổng hợp kết quả.
 
 ### Kết nối CVAT Online
 
@@ -61,7 +70,13 @@ Khởi động hoặc khởi động lại dashboard bằng lệnh PowerShell �
 
 Mặc định CVAT tạo task cá nhân với 8 lớp. Thêm `CVAT_PROJECT_ID` vào `.env` nếu cần đưa task vào project sẵn có và `CVAT_ORG` nếu project thuộc một organization. Các tên lớp của project phải khớp [taxonomy](configs/taxonomy.yaml).
 
-Bật **Tự động gửi kết quả sang CVAT** nếu muốn gửi ngay khi lô mới hoàn tất. Mặc định ô này tắt. Với lô đã có kết quả, vào **Xuất nhãn & CVAT**, chọn lô và bấm **Gửi sang CVAT** một lần. Khi CVAT xác nhận đã nhập nhãn, dashboard hiện **Mở trong CVAT**. Kiểm tra một ảnh trong task để xác nhận bbox và tên lớp. Nếu lần gửi lỗi, **Thử gửi lại** tiếp tục với task và yêu cầu xử lý đã lưu. Xem mục **Requests** trong CVAT nếu upload hoặc import bị từ chối.
+Bật **Gửi sang CVAT sau khi tạo nhãn xong** nếu muốn gửi khi toàn bộ lượt hoàn tất. Mặc định ô này tắt. Với lượt đã có kết quả, vào **Tích hợp CVAT**, chọn lượt và bấm **Gửi sang CVAT**. Khi CVAT xác nhận đã nhập nhãn, dashboard hiện **Mở trong CVAT**. Nếu lần gửi lỗi, **Thử gửi lại** tiếp tục với task và yêu cầu xử lý đã lưu. Xem mục **Requests** trong CVAT nếu upload hoặc import bị từ chối.
+
+Mỗi task nhận tối đa `cvat_task_image_limit` ảnh theo cấu hình dashboard (mặc định 100). Với lượt lớn hơn, mở **Xuất gói YOLO offline** và chọn số phần để tải ZIP ảnh và gói YOLO khớp nhau. Mỗi phần dùng để tạo task thủ công. Luồng nhập nhãn và đối chiếu hiện tại cần bộ nhãn CVAT bao phủ đầy đủ các ảnh thành công của lượt gốc. Việc liên kết nhiều task với cùng một lượt chưa được hỗ trợ.
+
+Sau khi hiệu chỉnh, annotator lưu nhãn và chuyển mọi job gán nhãn sang **Completed**. Trong phần **Nhập nhãn đã hiệu chỉnh**, chọn lượt YOLO gốc rồi lấy trực tiếp từ task đã liên kết qua API, hoặc upload XML/ZIP định dạng **CVAT for images 1.1**. Chế độ API kiểm tra trạng thái job trong CVAT. Với file upload, hãy xuất file sau khi job hoàn tất. Dashboard kiểm tra ảnh và Task ID nếu file có trường đó và lượt chạy đã liên kết CVAT.
+
+Nhãn đã hiệu chỉnh và kết quả đối chiếu lưu trong `outputs/dashboard/<run_id>/corrected_annotations.json`. Bấm **Đánh giá** sau khi nhập để mở trang **Evaluation** với số bbox giữ nguyên, chỉnh, đổi lớp, xóa và thêm so với pre-label gốc của cùng lượt chạy. Link kết quả mở lại được sau khi tải lại dashboard. Bấm **Xem báo cáo baseline** để mở bộ báo cáo YOLO so với ground truth.
 
 Để nhập offline, tải **ZIP ảnh gốc** khi tạo task, khai báo các lớp theo `data.yaml` trong gói YOLO, rồi dùng **Upload annotations → Ultralytics YOLO Detection 1.0** với **Gói YOLO cho CVAT**. Sau khi sửa nhãn, xuất **CVAT for images 1.1** và làm theo mục tổng hợp pilot bên dưới.
 
@@ -123,9 +138,13 @@ Chạy từ thư mục gốc với môi trường đã có Ultralytics hỗ tr�
 - `predictions.csv` chứa confidence cho mỗi bbox. Cột `label_file` và `label_line` (đếm từ 1) trỏ đến dòng tương ứng trong nhãn.
 - `inference_summary.json` ghi số ảnh đã xử lý, số ảnh có hoặc không có bbox, tổng bbox, số bbox theo lớp và tham số của lần chạy.
 
-## Evaluation trên 100 ảnh baseline
+## Evaluation baseline theo số ảnh
 
-Chạy từ thư mục gốc của repo. Hai lệnh đầu đọc lại output `outputs/prelabels_100` và JSON val gốc của BDD100K. Dùng thư mục output mới cho mỗi lần chạy để giữ báo cáo cũ. Các lệnh dưới đây lưu lần tái lập vào thư mục có timestamp.
+Trên dashboard, vào **Evaluation → Báo cáo baseline** hoặc bấm **Xem báo cáo baseline** từ kết quả CVAT. Chọn **Nguồn báo cáo**, nhập **Số ảnh đánh giá** và bấm **Tính kết quả**. Dashboard dùng các ảnh đầu tiên theo thứ tự tên trong nguồn đã chọn và tính lại toàn bộ chỉ số, gồm AP50/mAP50 nếu có confidence. Số ảnh tối đa là số ảnh có trong báo cáo đã chọn. Khi chọn lại toàn bộ số ảnh, dashboard mở lại báo cáo đã lưu.
+
+Evaluation, Calibration và Benchmark mặc định chọn báo cáo hợp lệ mới nhất. Các bản cũ vẫn chọn được trong nhóm lịch sử. Ngày hiển thị lấy từ metadata hoặc dấu thời gian của báo cáo. Báo cáo thiếu cả hai sẽ hiện ngày cập nhật tệp. Đổi nguồn chỉ đọc chỉ số đã lưu. Trong Evaluation, thao tác **Tính kết quả** sẽ tính lại nếu bạn chọn ít ảnh hơn toàn bộ báo cáo.
+
+Để tái lập báo cáo 100 ảnh gốc, chạy các lệnh dưới đây từ thư mục repo. Hai lệnh đầu đọc lại output `outputs/prelabels_100` và JSON val của BDD100K. Kết quả được lưu vào thư mục mới có timestamp.
 
 ### PowerShell
 
@@ -147,11 +166,25 @@ evaluationRun=$(date +%Y%m%d-%H%M%S)
 
 ### Luồng xử lý
 
-1. `scripts.prepare_gt` lấy danh sách ảnh từ 100 file YOLO đã lưu, gồm cả file rỗng, rồi đối chiếu với ảnh nguồn, `inference_summary.json` và `predictions.csv` nếu có. Module đọc JSON BDD100K theo luồng, lấy `width` và `height` của từng ảnh bằng Pillow, dùng `TaxonomyMapper` và chuyển `box2d` sang `class_id xc yc width height`. `gt_summary.json` ghi tên ảnh, kích thước, số bbox và phân bố theo lớp.
+1. `scripts.prepare_gt` lấy danh sách ảnh từ các file YOLO đã lưu, gồm cả file rỗng, rồi đối chiếu với ảnh nguồn, `inference_summary.json` và `predictions.csv` nếu có. Module đọc JSON BDD100K theo luồng, lấy `width` và `height` của từng ảnh bằng Pillow, dùng `TaxonomyMapper` và chuyển `box2d` sang `class_id xc yc width height`. `gt_summary.json` ghi tên ảnh, kích thước, số bbox và phân bố theo lớp.
 2. `scripts.evaluate` ghép ảnh theo tên đã ghi trong `gt_summary.json`. Với mỗi prediction, module chọn GT cùng lớp chưa ghép có IoU cao nhất. Prediction đạt ngưỡng là TP, prediction dư là FP và GT dư là FN. Khi có `predictions.csv` đầy đủ, module xếp theo confidence và tính AP50 với IoU cố định 0.5. Nếu thiếu cả file confidence, module cảnh báo, dùng thứ tự dòng nhãn và để trống AP50/mAP50.
 3. Đọc `evaluation_report.md` trong thư mục output để xem kết quả tổng thể và quy tắc chẩn đoán. `baseline_metrics.json` ghi cấu hình cùng chỉ số micro/macro, hai file CSV ghi kết quả theo lớp và theo ảnh, `error_analysis.json` xếp hạng ảnh để review.
 
 Một file nhãn rỗng là kết quả hợp lệ khi ảnh tương ứng có trong danh sách. Ảnh thiếu file nhãn, ảnh thiếu bản ghi GT hoặc bản ghi thiếu mảng `labels` đều làm lệnh báo lỗi. Dùng `--pred-dir` ở cả hai module để trỏ tới một lượt chạy khác. `prepare_gt` còn nhận `--expected-images`, `--annotation-json` và `--images-dir` nếu đổi tập ảnh hoặc di chuyển dữ liệu. Hai module đều nhận `--taxonomy` và `--output-dir`. Các phụ thuộc có trong `requirements.txt`. Module Evaluation chỉ cần các artifact đã lưu, nên có thể chạy trong môi trường Python có Pillow, ijson và PyYAML.
+
+### Tạo nguồn báo cáo lớn hơn trong PowerShell
+
+Ví dụ sau tạo baseline 200 ảnh validation. Thay `$baselineImages` theo số ảnh có sẵn và nhu cầu, rồi tải lại dashboard để chọn báo cáo mới.
+
+```powershell
+$baselineImages = 200
+$evaluationRun = Get-Date -Format 'yyyyMMdd-HHmmss'
+$predictionDir = "outputs/prelabels_$evaluationRun"
+$groundTruthDir = "outputs/ground_truth_$evaluationRun"
+.\.venv\Scripts\python.exe -m scripts.inference --max-images $baselineImages --imgsz 640 --conf 0.25 --output-dir $predictionDir
+.\.venv\Scripts\python.exe -m scripts.prepare_gt --pred-dir $predictionDir --expected-images $baselineImages --output-dir $groundTruthDir
+.\.venv\Scripts\python.exe -m scripts.evaluate --pred-dir $predictionDir --gt-dir $groundTruthDir --output-dir "outputs/evaluation_$evaluationRun"
+```
 
 ## Confidence Threshold Optimization
 
