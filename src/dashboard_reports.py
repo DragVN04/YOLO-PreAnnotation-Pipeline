@@ -36,7 +36,7 @@ CATALOG = {
         "classes": "per_class_comparison.csv", "images": "per_image_comparison.csv",
         "correction": "correction_analysis.csv", "plot-quality": "plots/quality.png",
         "plot-correction": "plots/correction_breakdown.png", "plot-before-after": "plots/before_after.png",
-        "plot-timing": "plots/total_seconds.png",
+        "plot-timing": "plots/total_seconds.png", "cvat-working-time": "cvat_working_time_events.csv",
     }),
 }
 REPORT_SUFFIX = r"(?:_[0-9]{8}-[0-9]{6})?"
@@ -354,6 +354,39 @@ def validation(directory, data):
                                 ("configuration", "class_name"), ("threshold", *QUALITY, "correction_cost"), optional=True)}
 
 
+def cvat_job_timing(directory):
+    try:
+        events = csv_rows(inside(directory, "cvat_working_time_events.csv"),
+                          ("arm", "task_id", "job_id", "timestamp_utc"), ("cvat_working_time_ms",), optional=True)
+    except REPORT_READ_ERRORS:
+        return None
+    if not events or {event["arm"] for event in events} != ARM_IDS:
+        return None
+    jobs = {arm: {event["job_id"] for event in events if event["arm"] == arm} for arm in ARM_IDS}
+    tasks = {arm: {event["task_id"] for event in events if event["arm"] == arm} for arm in ARM_IDS}
+    if (any(len(ids) != 1 for ids in (*jobs.values(), *tasks.values()))
+            or len(set.union(*jobs.values())) != 2 or len(set.union(*tasks.values())) != 2):
+        return None
+    timestamps = set()
+    totals = dict.fromkeys(ARM_IDS, 0)
+    for event in events:
+        duration = event["cvat_working_time_ms"]
+        try:
+            timestamp = datetime.fromisoformat(event["timestamp_utc"])
+        except ValueError:
+            return None
+        identity = (event["job_id"], timestamp)
+        if (type(duration) is not int or duration < 0 or timestamp.tzinfo is None or identity in timestamps
+                or not all(re.fullmatch(r"[1-9][0-9]*", event[key]) for key in ("job_id", "task_id"))):
+            return None
+        timestamps.add(identity)
+        totals[event["arm"]] += duration
+    if not totals["manual"] or not totals["ai_assisted"]:
+        return None
+    return {"manual_seconds": totals["manual"] / 1000, "ai_assisted_seconds": totals["ai_assisted"] / 1000,
+            "reduction_pct": (totals["manual"] - totals["ai_assisted"]) / totals["manual"] * 100}
+
+
 def benchmark(directory, data):
     quality = csv_rows(inside(directory, "benchmark_comparison.csv"), ("arm",),
                        ("images", *QUALITY, *RATES), timing_fields=TIMES)
@@ -377,6 +410,7 @@ def benchmark(directory, data):
             "small_box_area_px2": number(comparability.get("small_box_area_px2")),
             "timing": {"verified": timing_valid, "issues": issues,
                        "time_saved_pct": number(time.get("time_saved_pct")) if timing_valid else None},
+            "cvat_job_timing": cvat_job_timing(directory),
             "correction": ({**metrics(correction, RATES), **metrics(correction["totals"],
                 ("initial_boxes", "final_boxes", "unchanged", "adjusted", "relabelled", "adjusted_and_relabelled", "deleted", "added"))}
                 if correction.get("available") else None),

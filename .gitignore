@@ -5,3 +5,4 @@
 /outputs/
 /yolo26n.pt
 __pycache__/
+/configs/boxdraft-agent.local.json

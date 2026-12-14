@@ -5,6 +5,7 @@ import {
    cards,
    download,
    escapeHtml as esc,
+   hasNumber,
    message,
    notice,
    number,
@@ -12,8 +13,9 @@ import {
    seconds,
    table,
 } from "./dashboard-ui.js";
-import { showReports } from "./dashboard-reports.js?v=report-history";
-import { updateReviewRuns } from "./dashboard-cvat-review.js?v=cvat-evaluation";
+import { showReports } from "./dashboard-reports.js?v=cvat-job-time-card";
+import { updateEvaluationRuns } from "./dashboard-evaluation.js?v=run-ground-truth-chart";
+import { updateReviewRuns } from "./dashboard-cvat-review.js?v=cvat-workflow";
 
 const form = $("#run-form");
 const runDialog = $("#run-dialog");
@@ -22,6 +24,13 @@ const limit = $("#image-limit");
 const send = $("#send");
 const start = $("#start");
 const runList = $("#run-list");
+const runsSearch = $("#runs-search");
+const runsStatus = $("#runs-status");
+const runsSort = $("#runs-sort");
+const runsTabs = $("#runs-tabs");
+const runsTabButtons = $$('[role="tab"]', runsTabs);
+const runsPredictions = $("#runs-predictions");
+const historyResult = $("#history-result");
 const detail = $("#run-detail");
 const runPreview = $("#run-preview");
 const cvatRun = $("#cvat-run");
@@ -42,7 +51,7 @@ const cvatLabels = {
    idle: "Chưa gửi",
    queued: "Chờ gửi",
    uploading: "Đang tải ảnh",
-   importing: "Đang nhập nhãn",
+   importing: "Đang nhập pre-label vào CVAT",
    ready: "Sẵn sàng trên CVAT",
    failed: "Lỗi gửi CVAT",
 };
@@ -79,9 +88,20 @@ let galleryLoading = false;
 let imageResult;
 let imageIndex = 0;
 let detailState;
+let historyDetailState;
+let historyRunId;
+let historyTab = "runs-overview";
+let historyError = "";
+let historyLogRequest;
+let historyLogKey;
+let retryPrediction;
+let cvatRouteRunId;
 let cvatState;
+let cvatOptionsState;
+let cvatExportState;
+let cvatSendError;
 let submitting = false;
-let sending = false;
+let sendingRunId;
 
 const runPath = (id) => "/api/runs/" + encodeURIComponent(id);
 const deviceName = (device) =>
@@ -101,6 +121,8 @@ const hasResults = (run) =>
 
 function changePage() {
    const [hash, query] = location.hash.slice(1).split("?", 2);
+   const params = new URLSearchParams(query);
+   const runId = params.get("run");
    const previous = page;
    page = $('[data-page-link="' + CSS.escape(hash) + '"]') ? hash : "overview";
    if (previous !== page) closePreviewFullscreen();
@@ -114,23 +136,27 @@ function changePage() {
    }
    const heading = $('[data-page="' + page + '"] h1');
    document.title = heading.textContent + " · YOLO Pre-Annotation";
+   cvatRouteRunId = page === "cvat" ? runId : null;
    if (page === "inference" && previous !== page) {
       $("#inference-results").append(runPreview);
       $("#detection-panel").before(detail);
    } else if (page === "runs" && previous !== page) {
-      $("#history-result").append(detail, runPreview);
+      $("#inference-results").append(detail);
+      $("#runs-retry-predictions").before(runPreview);
+      renderList();
    }
-   if (page === "inference" || page === "runs") renderRunResult();
+   if (page === "inference") renderRunResult();
+   if (page === "runs") renderHistoryDetail();
    if (
       previous &&
-      (previous !== page || page === "evaluation") &&
+      previous !== page &&
       hash !== "main"
    ) {
       window.scrollTo(0, 0);
       heading.focus({ preventScroll: true });
    }
    if (page === "cvat") renderCvat();
-   showReports(page, new URLSearchParams(query).get("run"));
+   showReports(page, runId, params.get("view"), params.get("image"), params.get("gt") === "1");
 }
 
 function overview() {
@@ -297,9 +323,7 @@ function renderConfig(data) {
              : "",
       "error",
    );
-   $("#connection").textContent = data.cvat_configured
-      ? "Đã cấu hình API. Trạng thái gửi được ghi theo từng lần chạy."
-      : "Chưa cấu hình token. Đặt CVAT_ACCESS_TOKEN và CVAT_SERVER_URL trong file .env ở thư mục dự án rồi khởi động lại dashboard.";
+   renderCvatConnection(data.cvat_configured);
    overview();
    if (page === "cvat") renderCvat();
 }
@@ -310,35 +334,108 @@ function setSelected(id) {
    else sessionStorage.removeItem("yolo.dashboard.run");
 }
 
+function processedImages(run) {
+   return run.summary?.images_processed ?? run.progress?.processed;
+}
+
+function boxCount(run) {
+   return run.summary?.total_predictions ?? run.progress?.bounding_boxes;
+}
+
+function formatRunDate(run) {
+   const timestamp = new Date(run.created_at);
+   return Number.isNaN(timestamp.valueOf())
+      ? "—"
+      : '<time datetime="' + esc(run.created_at) + '">' + date.format(timestamp) + "</time>";
+}
+
+function renderRunsStats() {
+   const stats = $("#runs-stats");
+   stats.hidden = !runsLoaded;
+   if (!runsLoaded) return;
+   const counts = new Map();
+   for (const run of runs) counts.set(run.status, (counts.get(run.status) ?? 0) + 1);
+   const count = (key) => counts.get(key) ?? 0;
+   stats.innerHTML = [
+      ["total", "Tổng lượt chạy", runs.length],
+      ["active", "Đang chờ / chạy", count("queued") + count("running")],
+      ["done", pipelineLabels.done, count("done")],
+      ["partial", pipelineLabels.partial, count("partial")],
+      ["failed", pipelineLabels.failed, count("failed")],
+   ].map(([tone, label, value]) =>
+      `<div class="runs-stat ${tone}"><dt>${esc(label)}</dt><dd>${number(value)}</dd></div>`,
+   ).join("");
+}
+
+const runsCollator = new Intl.Collator("vi", { numeric: true, sensitivity: "base" });
+function compareDescendingNumbers(a, b) {
+   if (!hasNumber(a)) return hasNumber(b) ? 1 : 0;
+   return hasNumber(b) ? b - a : -1;
+}
+const newestRun = (a, b) => compareDescendingNumbers(Date.parse(a.created_at), Date.parse(b.created_at));
+const runsComparators = {
+   newest: newestRun,
+   oldest: (a, b) => compareDescendingNumbers(-Date.parse(a.created_at), -Date.parse(b.created_at)),
+   name: (a, b) => runsCollator.compare(a.name, b.name),
+   images: (a, b) => compareDescendingNumbers(processedImages(a), processedImages(b)),
+   boxes: (a, b) => compareDescendingNumbers(boxCount(a), boxCount(b)),
+};
+
 function renderList() {
    const focusedId = document.activeElement?.dataset.run;
-   $("#run-count").textContent = number(runs.length) + " lần chạy";
-   runList.innerHTML = runs.length
-      ? runs
-           .map((run) => {
-              const timestamp = new Date(run.created_at);
-              return (
-                 '<button class="run-entry" type="button" data-run="' +
-                 esc(run.id) +
-                 '" aria-pressed="' +
-                 (run.id === selected) +
-                 '"><strong>' +
-                 esc(run.name) +
-                 "</strong><small>" +
-                 esc(pipelineLabels[run.status]) +
-                 " · " +
-                 (Number.isNaN(timestamp.valueOf())
-                    ? "N/A"
-                    : date.format(timestamp)) +
-                 "</small></button>"
-              );
-           })
-           .join("")
-      : notice("Chưa có lần chạy nào.");
+   runList.setAttribute("aria-busy", String(!runsLoaded && !historyError));
+   if (!runsLoaded) {
+      runList.innerHTML = historyError ? "" : notice("Đang đọc lịch sử chạy…");
+      return;
+   }
+   const query = runsSearch.value.trim().toLocaleLowerCase("vi");
+   const state = runsStatus.value;
+   const compare = runsComparators[runsSort.value] ?? newestRun;
+   const visible = runs.filter((run) =>
+      (!state || state === run.status) &&
+      [run.name, run.id, run.source_label].some((value) =>
+         String(value ?? "").toLocaleLowerCase("vi").includes(query),
+      ),
+   ).sort((a, b) => compare(a, b) || newestRun(a, b));
+   const count = `${number(visible.length)} / ${number(runs.length)} lượt chạy`;
+   if ($("#run-count").textContent !== count) $("#run-count").textContent = count;
+   if (!visible.length) {
+      runList.innerHTML = notice(runs.length
+         ? "Không có lượt chạy khớp bộ lọc."
+         : "Chưa có lượt chạy nào.");
+      return;
+   }
+   const previousTable = $(".runs-table-wrap", runList);
+   const scrollLeft = previousTable?.scrollLeft ?? 0;
+   const scrollTop = previousTable?.scrollTop ?? 0;
+   const tableFocused = previousTable && previousTable === document.activeElement;
+   runList.innerHTML = `
+      <div class="table-wrap scrolling runs-table-wrap" tabindex="0" role="region" aria-label="Bảng lịch sử chạy">
+         <table class="runs-table">
+            <thead><tr>
+               <th scope="col">Lượt chạy</th><th scope="col">Nguồn</th>
+               <th scope="col">Thời điểm tạo</th><th scope="col">Trạng thái</th>
+               <th scope="col" class="runs-numeric">Ảnh đã xử lý</th><th scope="col" class="runs-numeric">BBox</th>
+            </tr></thead>
+            <tbody>${visible.map((run) => `
+               <tr data-selected="${run.id === selected}">
+                  <th scope="row"><button type="button" class="runs-select" data-run="${esc(run.id)}"
+                     aria-pressed="${run.id === selected}" aria-controls="history-result">
+                     <strong>${esc(run.name)}</strong><code>${esc(run.id)}</code>
+                  </button></th>
+                  <td>${esc(run.source_label ?? "—")}</td><td>${formatRunDate(run)}</td>
+                  <td>${status(run.status, pipelineLabels)}</td>
+                  <td class="runs-numeric">${number(processedImages(run))}</td>
+                  <td class="runs-numeric">${number(boxCount(run))}</td>
+               </tr>`).join("")}</tbody>
+         </table>
+      </div>`;
+   const currentTable = $(".runs-table-wrap", runList);
+   currentTable.scrollTo(scrollLeft, scrollTop);
+   if (tableFocused) currentTable.focus({ preventScroll: true });
    if (focusedId)
-      $$("[data-run]", runList)
-         .find((button) => button.dataset.run === focusedId)
-         ?.focus();
+      $$("[data-run]", runList).find((button) => button.dataset.run === focusedId)
+         ?.focus({ preventScroll: true });
 }
 
 function runProgress(run) {
@@ -407,19 +504,180 @@ function runConfiguration(processing) {
    );
 }
 
+function runData(items) {
+   return '<dl class="runs-data">' + items.map(([label, value]) =>
+      `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`,
+   ).join("") + "</dl>";
+}
+
+function renderHistoryOverview(run) {
+   const summary = run.summary;
+   const stats = [
+      ["Ảnh yêu cầu", number(run.image_limit)],
+      ["Ảnh thành công", number(processedImages(run))],
+      ["Ảnh lỗi", number(run.progress?.failed)],
+      ["BBox", number(boxCount(run))],
+      ["Ảnh không có BBox", number(summary?.images_without_predictions)],
+      ["Thời gian inference", seconds(summary?.wall_time_seconds)],
+      ["Thiết bị thực tế", deviceName(summary?.device)],
+   ];
+   const actions = hasResults(run) ? '<div class="actions">' +
+      download(runPath(run.id) + "/export?kind=labels", "Tải nhãn YOLO") +
+      '<a class="button" href="#cvat?run=' + encodeURIComponent(run.id) + '">Xuất nhãn &amp; CVAT</a></div>' : "";
+   return runData(stats) + runProgress(run) +
+      (run.error ? notice(run.error, "error") : "") + actions;
+}
+
+function renderHistoryClasses(run) {
+   const rows = (run.summary?.classes ?? []).filter((row) =>
+      typeof row.bdd_name === "string" && hasNumber(row.predictions) && row.predictions >= 0,
+   ).sort((a, b) => b.predictions - a.predictions);
+   if (!rows.length) return notice("Chưa có dữ liệu phân bố lớp cho lượt này.");
+   const max = Math.max(1, rows[0].predictions);
+   return '<h3>Số BBox theo lớp</h3><ul class="runs-distribution">' + rows.map((row) =>
+      `<li><div><span>${esc(row.bdd_name)}</span><strong>${number(row.predictions)}</strong></div>
+         <progress aria-hidden="true" max="${max}" value="${row.predictions}"></progress></li>`,
+   ).join("") + "</ul>";
+}
+
+function renderHistoryConfiguration(run) {
+   const processing = run.processing;
+   if (!processing) return notice("Lượt này không có bản lưu cấu hình.");
+   const confidence = processing.confidence;
+   const fields = [
+      ["Checkpoint", processing.weights_name],
+      ["Profile confidence", processing.confidence_label ?? processing.confidence_profile],
+      ["Ngưỡng confidence mặc định", hasNumber(confidence?.global_threshold) ? percent(confidence.global_threshold) : null],
+      ["Ảnh mỗi lô", processing.chunk_size],
+      ["YOLO batch", processing.batch_size],
+      ["Kích thước ảnh", processing.imgsz],
+      ["Thiết bị đã chọn", processing.device],
+      ["Tập dữ liệu", processing.dataset_split],
+      ["Phạm vi", { partial: "Một phần", all: "Toàn bộ" }[processing.scope] ?? processing.scope],
+      ["Lấy mẫu", { random: "Ngẫu nhiên", first: "Theo thứ tự tên ảnh" }[processing.sampling] ?? processing.sampling],
+      ["Seed", processing.seed],
+   ].filter(([, value]) => value != null);
+   const thresholds = Object.entries(confidence?.per_class ?? {})
+      .filter(([, value]) => hasNumber(value))
+      .map(([label, value]) => [label, percent(value)]);
+   return (fields.length ? runData(fields) : notice("Lượt này không có bản lưu cấu hình.")) +
+      (thresholds.length ? '<h3>Ngưỡng theo lớp</h3>' + runData(thresholds) : "");
+}
+
+function resetHistoryLog() {
+   historyLogRequest?.abort();
+   historyLogRequest = undefined;
+   historyLogKey = undefined;
+   const log = $("#runs-log-content");
+   log.hidden = true;
+   log.textContent = "";
+   message("#runs-log-message", "");
+}
+
+async function loadHistoryLog(run, retry = false) {
+   const key = run.id + ":" + run.status;
+   if (!retry && historyLogKey === key) return;
+   resetHistoryLog();
+   historyLogKey = key;
+   const open = $("#runs-open-log");
+   const refresh = $("#runs-refresh-log");
+   open.hidden = refresh.disabled = run.status === "queued";
+   if (run.status === "queued") {
+      open.removeAttribute("href");
+      message("#runs-log-message", "Nhật ký sẽ có khi lượt bắt đầu xử lý.");
+      return;
+   }
+
+   const path = runPath(run.id) + "/log";
+   open.href = path;
+   const request = new AbortController();
+   historyLogRequest = request;
+   message("#runs-log-message", "Đang đọc nhật ký…");
+   try {
+      const response = await fetch(path, { cache: "no-store", signal: request.signal });
+      if (response.status === 404) {
+         if (historyLogRequest === request)
+            message("#runs-log-message", "Lượt này chưa có nhật ký inference.");
+         return;
+      }
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const content = await response.text();
+      if (historyLogRequest !== request) return;
+      const log = $("#runs-log-content");
+      log.textContent = content;
+      log.scrollTop = 0;
+      log.hidden = !content.trim();
+      message("#runs-log-message", log.hidden ? "Nhật ký trống." : "");
+   } catch (error) {
+      if (historyLogRequest === request)
+         message("#runs-log-message", "Không đọc được nhật ký. " + error.message, "error");
+   } finally {
+      if (historyLogRequest === request) historyLogRequest = undefined;
+   }
+}
+
+function setHistoryTab(id) {
+   historyTab = id;
+   if (id !== "runs-predictions") closePreviewFullscreen();
+   for (const tab of runsTabButtons) {
+      const target = tab.getAttribute("aria-controls");
+      const active = target === id;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      document.getElementById(target).hidden = !active;
+   }
+}
+
+function renderHistoryDetail() {
+   const run = runs.find((item) => item.id === selected);
+   historyResult.hidden = !run;
+   if (historyRunId !== run?.id) {
+      historyRunId = run?.id;
+      resetHistoryLog();
+      setHistoryTab("runs-overview");
+   }
+   const state = JSON.stringify(run);
+   if (state !== historyDetailState) {
+      historyDetailState = state;
+      if (run) {
+         const heading = $("#runs-detail-title");
+         if (heading) heading.textContent = run.name;
+         else $("#runs-detail-header").innerHTML =
+            '<h2 class="run-name" id="runs-detail-title" tabindex="-1">' + esc(run.name) + "</h2>";
+         $("#runs-overview").innerHTML = renderHistoryOverview(run);
+         $("#runs-classes").innerHTML = renderHistoryClasses(run);
+         $("#runs-configuration").innerHTML = renderHistoryConfiguration(run);
+         const metadata = $("#runs-detail-meta") ?? document.createElement("div");
+         metadata.id = "runs-detail-meta";
+         metadata.className = "section-header";
+         metadata.innerHTML = '<p class="muted">' + esc(run.source_label ?? "—") +
+            ' · <code>' + esc(run.id) + '</code> · ' + formatRunDate(run) + "</p>" +
+            status(run.status, pipelineLabels);
+         $("#runs-detail-header").append(metadata);
+         $("#run-announcement").textContent = run.name + ". " + pipelineLabels[run.status] + ".";
+      }
+   }
+   const predictionsMessage = run && !hasResults(run)
+      ? ["queued", "running"].includes(run.status)
+         ? "Ảnh và detections sẽ có khi lượt xử lý kết thúc."
+         : "Lượt này không có kết quả nhận diện để hiển thị."
+      : "";
+   if ($("#runs-predictions-message").textContent !== predictionsMessage)
+      message("#runs-predictions-message", predictionsMessage);
+   renderRunGallery(run, historyTab === "runs-predictions");
+   if (run && historyTab === "runs-logs") loadHistoryLog(run);
+}
+
 function renderRunResult() {
-   const id = page === "inference" ? inferenceRunId : selected;
-   const run = runs.find((item) => item.id === id);
-   const state = JSON.stringify([runsLoaded, run, page]);
+   const run = runs.find((item) => item.id === inferenceRunId);
+   const state = JSON.stringify([runsLoaded, run]);
    if (state !== detailState) {
       detailState = state;
       if (!run) {
          detail.innerHTML = notice(
             !runsLoaded
                ? "Đang đọc kết quả…"
-               : page === "inference"
-                 ? "Chạy một lô ảnh để xem kết quả tại đây."
-                 : "Kết quả của lượt chạy đã chọn sẽ hiện tại đây.",
+               : "Chạy một lô ảnh để xem kết quả tại đây.",
          );
       } else {
          const summary = run.summary;
@@ -491,127 +749,152 @@ function renderRunResult() {
             $("#run-announcement").textContent = announcement;
       }
    }
-   if (hasResults(run)) {
-      if (galleryFor !== run.id) loadGallery(run.id);
-   } else {
+   renderRunGallery(run);
+}
+
+function renderRunGallery(run, visible = true) {
+   const id = hasResults(run) ? run.id : undefined;
+   if (!id || galleryFor !== id) {
       galleryFor = undefined;
       galleryLoading = false;
       ++gallerySequence;
       ++imageSequence;
       $("#gallery").hidden = true;
       $("#detection-panel").hidden = true;
+      setPredictionRetry();
    }
+   if (visible && id && galleryFor !== id) loadGallery(id);
+}
+
+function renderCvatConnection(configured) {
+   const connection = $("#connection");
+   connection.className = "pill " + (configured === true ? "done" : configured === false ? "partial" : "failed");
+   connection.textContent = configured === true ? "API CVAT đã cấu hình"
+      : configured === false ? "API CVAT chưa cấu hình" : "Lỗi đọc cấu hình CVAT";
+   const detail = $("#connection-detail");
+   detail.hidden = configured === true;
+   detail.textContent = configured === false
+      ? "Đặt CVAT_ACCESS_TOKEN và CVAT_SERVER_URL trong .env rồi khởi động lại dashboard."
+      : configured === true ? "" : "Tải lại trang để thử đọc cấu hình.";
 }
 
 function renderCvat() {
    const completed = runs.filter(hasResults);
    updateReviewRuns(completed, settings?.cvat_configured);
-   const run = completed.find((item) => item.id === selected) || completed[0];
-   const state = JSON.stringify([
-      settings?.cvat_configured,
-      settings?.processing.cvat_task_image_limit,
-      completed.map((item) => [item.id, item.name]),
-      run,
-      runsLoaded,
-   ]);
+   const requested = cvatRouteRunId && completed.find((item) => item.id === cvatRouteRunId);
+   const run = cvatRouteRunId ? requested : completed.find((item) => item.id === selected) || completed[0];
+   if (requested && requested.id !== selected) setSelected(requested.id);
+
+   const optionsState = JSON.stringify([completed.map(({ id, name }) => [id, name]), Boolean(run), runsLoaded]);
+   if (optionsState !== cvatOptionsState) {
+      cvatOptionsState = optionsState;
+      const placeholder = runsLoaded ? "Chọn lượt chạy có kết quả" : "Đang đọc lịch sử chạy…";
+      cvatRun.replaceChildren(
+         ...(!run ? [new Option(placeholder, "")] : []),
+         ...completed.map((item) => new Option(item.name + " · " + item.id.slice(0, 8), item.id)),
+      );
+      cvatRun.disabled = !completed.length;
+   }
+   if (cvatRun.value !== (run?.id ?? "")) cvatRun.value = run?.id ?? "";
+
+   const unavailable = cvatRouteRunId && runsLoaded && !requested;
+   const listMessage = historyError || (unavailable ? "Không tìm thấy kết quả cho Run ID " + cvatRouteRunId + "."
+      : !runsLoaded ? "Đang đọc lịch sử chạy…"
+      : !completed.length ? "Chưa có lượt chạy có kết quả để chọn." : "");
+   if ($("#cvat-run-message").textContent !== listMessage)
+      message("#cvat-run-message", listMessage, historyError || unavailable ? "error" : "");
+
+   const taskLimit = settings?.processing.cvat_task_image_limit;
+   const parts = taskLimit && run ? Math.max(1, Math.ceil(run.summary.images_processed / taskLimit)) : 1;
+   renderCvatExport(run, parts, unavailable);
+   const requestError = run && cvatSendError?.id === run.id ? cvatSendError.message : "";
+   if ($("#cvat-error").textContent !== requestError) message("#cvat-error", requestError, "error");
+
+   const state = JSON.stringify([run, parts, taskLimit, settings?.cvat_configured, sendingRunId]);
    if (state === cvatState) return;
    cvatState = state;
+   renderCvatRunInfo(run);
+   renderCvatTransfer(run, parts, taskLimit);
+}
+
+function renderCvatRunInfo(run) {
+   const info = $("#cvat-run-info");
+   info.hidden = !run;
+   if (!run) return;
+   info.innerHTML = `
+      <div class="cvat-full-row"><dt>Run ID</dt><dd><code>${esc(run.id)}</code></dd></div>
+      <div class="cvat-full-row"><dt>Dataset / nguồn</dt><dd>${esc(run.source_label ?? "N/A")}</dd></div>
+      <div><dt>Ảnh đã xử lý</dt><dd>${number(run.summary.images_processed)}</dd></div>
+      <div><dt>Tổng BBox</dt><dd>${number(run.summary.total_predictions)}</dd></div>`;
+}
+
+function renderCvatTransfer(run, parts, taskLimit) {
+   const actions = $("#cvat-actions");
+   if (!run) {
+      actions.replaceChildren();
+      return;
+   }
    const focused = document.activeElement?.id === "submit-cvat";
-   cvatRun.replaceChildren(
-      ...completed.map(
-         (item) => new Option(item.name + " · " + item.id.slice(0, 8), item.id),
-      ),
-   );
-   cvatRun.disabled = !run;
-   if (run) cvatRun.value = run.id;
-   const taskLimit = settings?.processing.cvat_task_image_limit;
-   const parts =
-      taskLimit && run
-         ? Math.ceil(run.summary.images_processed / taskLimit)
-         : 1;
+   const url = run.cvat_status === "ready" ? safeCvatUrl(run.cvat_url) : null;
+   const actionable = parts <= 1 && ["idle", "failed"].includes(run.cvat_status);
+   const busy = sendingRunId === run.id;
+   const actionLabel = busy ? "Đang gửi yêu cầu…" : run.cvat_status === "failed" ? "Thử gửi lại" : "Gửi sang CVAT";
+   const action = url
+      ? '<a class="button primary" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">Mở task trong CVAT ↗</a>'
+      : actionable
+        ? `<button id="submit-cvat" class="button primary" type="button"${!settings?.cvat_configured || sendingRunId ? " disabled" : ""}>${actionLabel}</button>`
+        : "";
+   actions.innerHTML = `
+      <div class="actions">
+         <div><p class="muted">Trạng thái gửi CVAT</p>${status(run.cvat_status, cvatLabels)}</div>
+         ${action}
+      </div>
+      ${parts > 1 ? notice("Một task CVAT nhận tối đa " + number(taskLimit) + " ảnh. Tải từng phần trong mục xuất offline.") : ""}
+      ${run.cvat_error ? notice(run.cvat_error, "error") : ""}
+      ${run.cvat_status === "ready" && !url ? notice("URL task đã lưu không hợp lệ.", "warning") : ""}`;
+   if (focused) $("#submit-cvat")?.focus({ preventScroll: true });
+}
+
+function renderCvatExport(run, parts, unavailable) {
+   const key = JSON.stringify([run?.id, parts, Boolean(unavailable), runsLoaded]);
+   if (cvatExportState === key) return;
+   cvatExportState = key;
+   const content = $("#cvat-export");
+   if (!run) {
+      content.innerHTML = notice(unavailable ? "Chọn một lượt có kết quả để xuất gói offline."
+         : runsLoaded ? "Chưa có dữ liệu để xuất." : "Đang đọc lịch sử chạy…");
+      return;
+   }
+
+   const base = runPath(run.id) + "/export?kind=";
    const part = parts > 1 ? "&part=1" : "";
-   $("#cvat-export").innerHTML = run
-      ? '<p class="muted">Nhãn YOLO 5 cột. Confidence được lưu trong predictions.csv.</p>' +
-        (parts > 1
-           ? '<label class="field">Chọn phần cần tải (1–' +
-             number(parts) +
-             ')<input id="cvat-part" type="number" min="1" max="' +
-             parts +
-             '" value="1" required></label>'
-           : "") +
-        '<div id="cvat-downloads" class="actions overview-actions">' +
-        download(
-           runPath(run.id) + "/export?kind=cvat" + part,
-           "Gói YOLO cho CVAT",
-        ) +
-        download(
-           runPath(run.id) + "/export?kind=images" + part,
-           "ZIP ảnh gốc",
-        ) +
-        download(runPath(run.id) + "/export?kind=labels", "ZIP chỉ gồm nhãn") +
-        "</div>"
-      : notice(
-           runsLoaded ? "Chưa có lần chạy hoàn tất." : "Đang đọc lịch sử chạy…",
-        );
-   if (run) addPredictionsDownload(run.id);
-   const url = run?.cvat_status === "ready" ? safeCvatUrl(run.cvat_url) : null;
-   const actionable =
-      run && parts <= 1 && ["idle", "failed"].includes(run.cvat_status);
-   const button = actionable
-      ? '<button id="submit-cvat" class="button primary" type="button"' +
-        (!settings?.cvat_configured || sending ? " disabled" : "") +
-        ">" +
-        (run.cvat_status === "failed" ? "Thử gửi lại" : "Gửi sang CVAT") +
-        "</button>"
-      : "";
-   $("#cvat-actions").innerHTML = run
-      ? '<div class="actions">' +
-        status(run.cvat_status, cvatLabels) +
-        (url
-           ? '<a class="button primary" href="' +
-             esc(url) +
-             '" target="_blank" rel="noopener noreferrer">Mở trong CVAT ↗</a>'
-           : button) +
-        "</div>" +
-        (parts > 1
-           ? notice(
-                "Một task CVAT nhận tối đa " +
-                   number(taskLimit) +
-                   " ảnh. Hãy tải từng phần trong mục xuất offline.",
-             )
-           : "") +
-        (run.cvat_error ? notice(run.cvat_error, "error") : "") +
-        (run.cvat_status === "ready" && !url
-           ? notice("URL task đã lưu không hợp lệ.", "warning")
-           : "")
-      : "";
-   if (focused) $("#submit-cvat")?.focus();
+   content.innerHTML = `
+      ${parts > 1 ? `<label class="field">Phần ảnh và gói CVAT (1–${number(parts)})
+         <input id="cvat-part" type="number" min="1" max="${parts}" value="1" required></label>` : ""}
+      <div id="cvat-downloads" class="actions">
+         ${download(base + "cvat" + part, "Gói YOLO cho CVAT")}
+         ${download(base + "images" + part, "ZIP ảnh gốc")}
+         ${download(base + "labels", "ZIP nhãn")}
+      </div>
+      <p class="muted" id="cvat-csv-note" role="status">Đang kiểm tra predictions.csv…</p>`;
+   addPredictionsDownload(run.id);
 }
 
 async function addPredictionsDownload(runId) {
    const slot = $("#cvat-downloads");
+   const note = $("#cvat-csv-note");
    try {
       const manifest = await api(runPath(runId) + "/images?limit=1");
-      if (slot.isConnected && manifest.confidence_file) {
-         slot.insertAdjacentHTML(
-            "beforeend",
-            download(
-               runPath(runId) + "/export?kind=predictions",
-               "Tải predictions.csv",
-            ),
-         );
-      } else if (slot.isConnected) {
-         slot.parentElement.insertAdjacentHTML(
-            "beforeend",
-            notice("Lần chạy này chưa có predictions.csv."),
-         );
+      if (!slot.isConnected) return;
+      if (manifest.confidence_file) {
+         slot.insertAdjacentHTML("beforeend", download(runPath(runId) + "/export?kind=predictions", "predictions.csv"));
+         note.hidden = true;
+      } else {
+         note.textContent = "Lượt chạy này chưa có predictions.csv.";
       }
    } catch (error) {
-      if (slot.isConnected)
-         slot.parentElement.insertAdjacentHTML(
-            "beforeend",
-            notice(error.message, "error"),
-         );
+      if (!slot.isConnected) return;
+      message("#cvat-csv-note", "Không kiểm tra được predictions.csv. " + error.message, "error");
    }
 }
 
@@ -634,6 +917,7 @@ function safeCvatUrl(value) {
 }
 
 async function loadGallery(id, offset = 0, fromEnd = false) {
+   setPredictionRetry();
    const keepCurrent = galleryFor === id && !$("#gallery-content").hidden;
    const pageSize = keepCurrent
       ? galleryPageSize
@@ -680,8 +964,10 @@ async function loadGallery(id, offset = 0, fromEnd = false) {
       message("#gallery-error", "");
       showImage(fromEnd ? gallery.length - 1 : 0);
    } catch (error) {
-      if (sequence === gallerySequence)
+      if (sequence === gallerySequence) {
          message("#gallery-error", error.message, "error");
+         setPredictionRetry(() => loadGallery(id, offset, fromEnd));
+      }
    } finally {
       if (sequence === gallerySequence) galleryLoading = false;
    }
@@ -738,6 +1024,7 @@ async function togglePreviewFullscreen() {
 async function showImage(index) {
    const row = gallery[index];
    if (!row) return;
+   setPredictionRetry();
    imageIndex = index;
    const sequence = ++imageSequence;
    const path = runPath(galleryFor) + "/images/" + row.id;
@@ -784,10 +1071,12 @@ async function showImage(index) {
          "Không mở được ảnh gốc trong snapshot.",
          "error",
       );
+      setPredictionRetry(() => showImage(index));
       return;
    }
    if (predictions.status === "rejected") {
       message("#image-message", predictions.reason.message, "error");
+      setPredictionRetry(() => showImage(index));
       return;
    }
    imageResult = predictions.value;
@@ -801,6 +1090,7 @@ async function showImage(index) {
          "error",
       );
       imageResult = undefined;
+      setPredictionRetry(() => showImage(index));
       return;
    }
    const classNames = new Map(
@@ -820,6 +1110,11 @@ async function showImage(index) {
    );
    renderDetections();
    previewExpand.hidden = false;
+}
+
+function setPredictionRetry(retry) {
+   retryPrediction = retry;
+   $("#runs-retry-predictions").hidden = !retry;
 }
 
 function svgElement(kind, attributes) {
@@ -912,8 +1207,27 @@ function renderDetections() {
 
 async function refreshRuns() {
    const sequence = ++runSequence;
-   const result = await api("/api/runs");
+   let result;
+   try {
+      result = await api("/api/runs");
+   } catch (error) {
+      if (sequence !== runSequence) return;
+      const description = (runsLoaded
+         ? "Không cập nhật được. Đang hiển thị dữ liệu lần tải gần nhất. "
+         : "Không đọc được lịch sử chạy. ") + error.message;
+      if (description !== historyError) {
+         historyError = description;
+         message("#runs-history-error", historyError, "error");
+         if (!runsLoaded) renderList();
+         if (page === "cvat") renderCvat();
+      }
+      throw error;
+   }
    if (sequence !== runSequence) return;
+   if (historyError) {
+      historyError = "";
+      message("#runs-history-error", "");
+   }
    const changed =
       !runsLoaded || JSON.stringify(result) !== JSON.stringify(runs);
    runs = result;
@@ -922,11 +1236,14 @@ async function refreshRuns() {
       setSelected(runs[0]?.id || null);
    if (!runs.some((run) => run.id === inferenceRunId))
       inferenceRunId = runs[0]?.id || null;
-   if (changed || !runList.childElementCount) {
+   if (changed) {
+      renderRunsStats();
       renderList();
       overview();
+      updateEvaluationRuns(runs);
    }
-   if (page === "inference" || page === "runs") renderRunResult();
+   if (page === "inference") renderRunResult();
+   if (page === "runs") renderHistoryDetail();
    if (page === "cvat") renderCvat();
    message("#api-error", "");
 }
@@ -1009,9 +1326,45 @@ runList.addEventListener("click", (event) => {
    const button = event.target.closest("[data-run]");
    if (!button) return;
    setSelected(button.dataset.run);
-   for (const entry of $$("[data-run]", runList))
-      entry.setAttribute("aria-pressed", String(entry === button));
-   renderRunResult();
+   for (const entry of $$("[data-run]", runList)) {
+      const active = String(entry === button);
+      entry.setAttribute("aria-pressed", active);
+      entry.closest("tr").dataset.selected = active;
+   }
+   renderHistoryDetail();
+   historyResult.scrollIntoView({ block: "start" });
+   $("#runs-detail-title")?.focus({ preventScroll: true });
+});
+
+runsStatus.append(...Object.entries(pipelineLabels).map(([value, label]) => new Option(label, value)));
+runsSearch.addEventListener("input", renderList);
+runsStatus.addEventListener("change", renderList);
+runsSort.addEventListener("change", renderList);
+runsTabs.addEventListener("click", (event) => {
+   const tab = event.target.closest('[role="tab"]');
+   if (!tab) return;
+   setHistoryTab(tab.getAttribute("aria-controls"));
+   renderHistoryDetail();
+});
+runsTabs.addEventListener("keydown", (event) => {
+   const index = runsTabButtons.indexOf(event.target);
+   if (index === -1) return;
+   const last = runsTabButtons.length - 1;
+   const target = {
+      ArrowRight: index === last ? 0 : index + 1,
+      ArrowLeft: index === 0 ? last : index - 1,
+      Home: 0,
+      End: last,
+   }[event.key];
+   if (target === undefined) return;
+   event.preventDefault();
+   runsTabButtons[target].focus();
+   runsTabButtons[target].click();
+});
+$("#runs-retry-predictions").addEventListener("click", () => retryPrediction?.());
+$("#runs-refresh-log").addEventListener("click", () => {
+   const run = runs.find((item) => item.id === selected);
+   if (run) loadHistoryLog(run, true);
 });
 
 detail.addEventListener("click", (event) => {
@@ -1022,27 +1375,30 @@ detail.addEventListener("click", (event) => {
 });
 
 cvatRun.addEventListener("change", () => {
+   if (cvatRouteRunId && cvatRun.value) {
+      cvatRouteRunId = cvatRun.value;
+      history.replaceState(history.state, "", "#cvat?run=" + encodeURIComponent(cvatRouteRunId));
+   }
    setSelected(cvatRun.value);
-   message("#cvat-error", "");
+   cvatSendError = undefined;
    renderList();
    renderCvat();
 });
 
 $("#cvat-actions").addEventListener("click", async (event) => {
    const button = event.target.closest("#submit-cvat");
-   if (!button || sending || !cvatRun.value) return;
-   sending = true;
-   button.disabled = true;
+   if (!button || button.disabled || sendingRunId || !cvatRun.value) return;
    const id = cvatRun.value;
-   message("#cvat-error", "");
+   sendingRunId = id;
+   cvatSendError = undefined;
+   renderCvat();
    try {
       await api(runPath(id) + "/cvat", {});
-      await refreshRuns();
+      await refreshRuns().catch(() => {});
    } catch (error) {
-      message("#cvat-error", error.message, "error");
+      cvatSendError = { id, message: error.message };
    } finally {
-      sending = false;
-      cvatState = undefined;
+      sendingRunId = undefined;
       if (page === "cvat") renderCvat();
    }
 });
@@ -1093,6 +1449,6 @@ api("/api/config")
          "Không đọc được cấu hình. " + error.message,
          "error",
       );
-      $("#connection").textContent = "Không đọc được cấu hình CVAT.";
+      renderCvatConnection();
    });
 poll();

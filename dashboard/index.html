@@ -4,27 +4,24 @@
       <meta charset="utf-8" />
       <meta name="viewport" content="width=device-width, initial-scale=1" />
       <meta name="theme-color" content="#151c28" />
-      <title>YOLO Pre-Annotation · MVP V1</title>
+      <title>BoxDraft — Công cụ gán nhãn ảnh bán tự động với YOLO và CVAT</title>
       <link rel="icon" href="data:," />
       <link
          rel="stylesheet"
-         href="/static/dashboard.css?v=preview-side-controls"
+         href="/static/dashboard.css?v=cvat-job-time"
       />
       <script
          type="module"
-         src="/static/dashboard.js?v=preview-side-controls"
+         src="/static/dashboard.js?v=cvat-job-time-card"
       ></script>
    </head>
    <body>
       <a class="skip-link" href="#main">Đến nội dung</a>
       <header class="app-header">
          <a class="brand" href="#overview"
-            ><span class="brand-mark" aria-hidden="true"></span> YOLO
-            Pre-Annotation</a
+            ><span class="brand-mark" aria-hidden="true"></span> BoxDraft</a
          >
-         <span class="version"
-            >MVP V1 <span aria-hidden="true">/</span> Dashboard local</span
-         >
+         <span class="version">MVP V1</span>
       </header>
       <aside class="sidebar">
          <nav aria-label="Điều hướng dashboard">
@@ -209,7 +206,8 @@
       <main id="main" tabindex="-1">
          <section data-page="overview">
             <header class="page-heading">
-               <h1 tabindex="-1">Tổng quan dự án</h1>
+               <h1 tabindex="-1">BoxDraft</h1>
+               <p>Công cụ gán nhãn ảnh bán tự động với YOLO và CVAT</p>
             </header>
             <div id="overview-metrics" aria-live="polite"></div>
             <section class="panel">
@@ -552,87 +550,123 @@
 
          <section data-page="runs" hidden>
             <header class="page-heading">
-               <h1 tabindex="-1">Lịch sử chạy</h1>
-               <p>
-                  Chọn một lượt đã lưu để xem trạng thái, ảnh và kết quả
-                  pre-label.
-               </p>
+               <h1 tabindex="-1">Quản lý lượt chạy</h1>
             </header>
-            <div class="inference-layout">
-               <section class="panel" aria-labelledby="history-heading">
-                  <div class="section-header">
-                     <h2 id="history-heading">Danh sách lượt chạy</h2>
-                     <span id="run-count" class="muted"></span>
+            <dl id="runs-stats" class="runs-stats" aria-label="Thống kê lượt chạy" hidden></dl>
+            <section class="panel runs-history" aria-labelledby="history-heading">
+               <div class="section-header">
+                  <h2 id="history-heading">Lịch sử chạy</h2>
+                  <span id="run-count" class="muted" role="status"></span>
+               </div>
+               <div class="runs-filters">
+                  <label class="field" for="runs-search">Tìm lượt chạy
+                     <input id="runs-search" type="search" placeholder="Tên, Run ID hoặc nguồn" />
+                  </label>
+                  <label class="field" for="runs-status">Trạng thái
+                     <select id="runs-status"><option value="">Tất cả trạng thái</option></select>
+                  </label>
+                  <label class="field" for="runs-sort">Sắp xếp
+                     <select id="runs-sort">
+                        <option value="newest">Mới nhất trước</option>
+                        <option value="oldest">Cũ nhất trước</option>
+                        <option value="name">Tên A–Z</option>
+                        <option value="images">Nhiều ảnh nhất</option>
+                        <option value="boxes">Nhiều BBox nhất</option>
+                     </select>
+                  </label>
+               </div>
+               <p id="runs-history-error" class="message" role="status" hidden></p>
+               <div id="run-list" aria-busy="true">
+                  <p class="message" role="status">Đang đọc lịch sử chạy…</p>
+               </div>
+            </section>
+            <section id="history-result" class="panel" aria-labelledby="runs-detail-title" hidden>
+               <header id="runs-detail-header" class="runs-detail-header"></header>
+               <div id="runs-tabs" class="runs-tabs" role="tablist" aria-label="Chi tiết lượt chạy">
+                  <button id="runs-tab-overview" type="button" role="tab" aria-controls="runs-overview" aria-selected="true">Overview</button>
+                  <button id="runs-tab-predictions" type="button" role="tab" aria-controls="runs-predictions" aria-selected="false" tabindex="-1">Predictions</button>
+                  <button id="runs-tab-classes" type="button" role="tab" aria-controls="runs-classes" aria-selected="false" tabindex="-1">Class Distribution</button>
+                  <button id="runs-tab-configuration" type="button" role="tab" aria-controls="runs-configuration" aria-selected="false" tabindex="-1">Configuration</button>
+                  <button id="runs-tab-logs" type="button" role="tab" aria-controls="runs-logs" aria-selected="false" tabindex="-1">Logs</button>
+               </div>
+               <div id="runs-overview" class="runs-tab-panel" role="tabpanel" aria-labelledby="runs-tab-overview" tabindex="0"></div>
+               <div id="runs-predictions" class="runs-tab-panel stack" role="tabpanel" aria-labelledby="runs-tab-predictions" tabindex="0" hidden>
+                  <p id="runs-predictions-message" class="message" role="status" hidden></p>
+                  <button id="runs-retry-predictions" class="button" type="button" hidden>Thử tải lại</button>
+               </div>
+               <div id="runs-classes" class="runs-tab-panel" role="tabpanel" aria-labelledby="runs-tab-classes" tabindex="0" hidden></div>
+               <div id="runs-configuration" class="runs-tab-panel" role="tabpanel" aria-labelledby="runs-tab-configuration" tabindex="0" hidden></div>
+               <div id="runs-logs" class="runs-tab-panel stack" role="tabpanel" aria-labelledby="runs-tab-logs" tabindex="0" hidden>
+                  <div class="actions">
+                     <button id="runs-refresh-log" class="button" type="button">Tải lại nhật ký</button>
+                     <a id="runs-open-log" class="button" target="_blank" rel="noopener">Mở nhật ký gốc ↗</a>
                   </div>
-                  <div id="run-list">
-                     <p class="muted">Đang đọc lịch sử chạy…</p>
-                  </div>
-               </section>
-               <div id="history-result" class="stack"></div>
-            </div>
+                  <p id="runs-log-message" class="message" role="status" hidden></p>
+                  <pre id="runs-log-content" tabindex="0" aria-label="Nội dung nhật ký" hidden></pre>
+               </div>
+            </section>
          </section>
 
          <section data-page="cvat" hidden>
-            <header class="page-heading">
-               <h1 tabindex="-1">Tích hợp CVAT</h1>
+            <header class="page-heading cvat-heading">
+               <div>
+                  <h1 tabindex="-1">CVAT Integration</h1>
+                  <p>Gửi pre-label YOLO sang CVAT, sau đó nhập nhãn đã hiệu chỉnh để đối chiếu theo lượt chạy.</p>
+               </div>
+               <div class="cvat-connection" role="status">
+                  <strong id="connection" class="pill">Đang đọc cấu hình CVAT…</strong>
+                  <span id="connection-detail" class="muted" hidden></span>
+               </div>
             </header>
-            <div class="panel cvat-workflow">
-               <section class="stack" aria-labelledby="cvat-send-heading">
-                  <header>
-                     <h2 id="cvat-send-heading">1. Gửi nhãn sang CVAT</h2>
-                     <p class="muted">
-                        Chuyển kết quả pre-label sang CVAT để annotator hiệu
-                        chỉnh.
-                     </p>
+
+            <div class="cvat-workflow">
+               <section class="panel cvat-card" aria-labelledby="cvat-send-heading">
+                  <header class="cvat-card-heading">
+                     <span class="cvat-step" aria-hidden="true">1</span>
+                     <div>
+                        <h2 id="cvat-send-heading">Gửi pre-label sang CVAT</h2>
+                        <p class="muted">Tạo task từ kết quả YOLO hoặc tải gói để nhập thủ công.</p>
+                     </div>
                   </header>
-                  <label class="field"
-                     >Chọn lần chạy pre-label
-                     <select id="cvat-run"></select
-                  ></label>
-                  <p id="connection" class="muted">Đang đọc cấu hình…</p>
-                  <div id="cvat-actions"></div>
-                  <p
-                     id="cvat-error"
-                     class="message error"
-                     role="alert"
-                     hidden
-                  ></p>
-                  <details>
-                     <summary>Xuất gói YOLO offline</summary>
+                  <label class="field">
+                     Lượt chạy pre-label
+                     <select id="cvat-run" disabled></select>
+                  </label>
+                  <p id="cvat-run-message" class="message" role="status" hidden></p>
+                  <dl id="cvat-run-info" class="cvat-facts" hidden></dl>
+                  <div id="cvat-actions" class="cvat-transfer"></div>
+                  <p id="cvat-error" class="message error" role="alert" hidden></p>
+
+                  <details class="cvat-offline" open>
+                     <summary>Xuất offline</summary>
                      <div id="cvat-export"></div>
-                     <ol class="instructions">
-                        <li>
-                           Với gói offline, tạo task từ ZIP ảnh và khai báo lớp
-                           theo <code>data.yaml</code> trong gói YOLO.
-                        </li>
-                        <li>
-                           Chọn <strong>Upload annotations</strong> với định
-                           dạng <strong>Ultralytics YOLO Detection 1.0</strong>,
-                           rồi chọn gói YOLO.
-                        </li>
-                     </ol>
+                     <details class="cvat-export-help">
+                        <summary>Cách nhập gói vào CVAT</summary>
+                        <ol class="instructions">
+                           <li>Tạo task từ ZIP ảnh và khai báo lớp theo <code>data.yaml</code> trong gói YOLO.</li>
+                           <li>Chọn <strong>Upload annotations</strong> với định dạng <strong>Ultralytics YOLO Detection 1.0</strong>, rồi chọn gói YOLO.</li>
+                        </ol>
+                     </details>
                   </details>
                </section>
-               <section class="stack" aria-labelledby="cvat-review-heading">
-                  <header>
-                     <h2 id="cvat-review-heading">
-                        2. Nhập nhãn đã hiệu chỉnh
-                     </h2>
-                     <p class="muted">
-                        Annotator lưu nhãn và chuyển mọi job gán nhãn sang
-                        <strong>Completed</strong> trên CVAT.
-                     </p>
+
+               <section class="panel cvat-card" aria-labelledby="cvat-review-heading">
+                  <header class="cvat-card-heading">
+                     <span class="cvat-step" aria-hidden="true">2</span>
+                     <div>
+                        <h2 id="cvat-review-heading">Nhập annotation đã hiệu chỉnh</h2>
+                        <p class="muted">Liên kết nhãn đã hiệu chỉnh với lượt YOLO gốc để đánh giá.</p>
+                     </div>
                   </header>
-                  <label class="field"
-                     >Lần chạy cần cập nhật
-                     <select id="review-run"></select
-                  ></label>
-                  <dl
-                     id="review-info"
-                     class="review-info"
-                     aria-live="polite"
-                     hidden
-                  >
+                  <label class="field">
+                     Lượt chạy gốc cần cập nhật
+                     <select id="review-run" disabled></select>
+                  </label>
+                  <dl id="review-info" class="cvat-facts" hidden>
+                     <div class="cvat-full-row">
+                        <dt>Run ID</dt>
+                        <dd><code id="review-run-id"></code></dd>
+                     </div>
                      <div>
                         <dt>CVAT Task ID</dt>
                         <dd id="review-task"></dd>
@@ -642,132 +676,115 @@
                         <dd id="review-images"></dd>
                      </div>
                      <div>
-                        <dt>Trạng thái</dt>
+                        <dt>Trạng thái nhập nhãn</dt>
                         <dd id="review-status"></dd>
                      </div>
+                     <div>
+                        <dt>BBox đã nhập</dt>
+                        <dd id="review-boxes"></dd>
+                     </div>
                   </dl>
+
                   <form id="review-form" class="stack">
                      <fieldset class="review-method">
                         <legend>Phương thức nhập nhãn</legend>
-                        <label class="check"
-                           ><input
-                              type="radio"
-                              name="review-method"
-                              value="upload"
-                              checked
-                           />
-                           Upload file XML/ZIP từ CVAT</label
-                        >
-                        <label class="check"
-                           ><input
-                              type="radio"
-                              name="review-method"
-                              value="cvat"
-                           />
-                           Lấy trực tiếp từ CVAT qua API</label
-                        >
+                        <label class="check">
+                           <input type="radio" name="review-method" value="upload" checked />
+                           Upload XML/ZIP
+                        </label>
+                        <label class="check">
+                           <input type="radio" name="review-method" value="cvat" />
+                           Lấy qua CVAT API
+                        </label>
                      </fieldset>
-                     <label id="review-upload" class="review-upload">
-                        <strong>Chọn file annotation</strong>
-                        <span class="muted"
-                           >CVAT for images 1.1 (.xml hoặc .zip)</span
-                        >
-                        <input
-                           id="review-file"
-                           type="file"
-                           accept=".xml,.zip"
-                        />
-                     </label>
+                     <div id="review-upload" class="review-upload">
+                        <strong>Kéo thả file annotation vào đây</strong>
+                        <span id="review-file-format" class="muted">CVAT for images 1.1 · .xml hoặc .zip · Tối đa 16 MiB</span>
+                        <input id="review-file" class="sr-only" type="file" accept=".xml,.zip" aria-describedby="review-file-format" disabled />
+                        <label for="review-file" class="button">Chọn file</label>
+                        <p id="review-file-details" class="review-file-details" role="status" hidden>
+                           <strong id="review-file-name"></strong>
+                           <span id="review-file-size" class="muted"></span>
+                        </p>
+                     </div>
                      <p id="review-hint" class="muted" hidden></p>
-                     <button
-                        class="button primary"
-                        id="review-import"
-                        type="submit"
-                        disabled
-                     >
-                        Nhập annotation
-                     </button>
+                     <button class="button primary" id="review-import" type="submit" disabled>Nhập annotation</button>
                   </form>
-                  <p
-                     id="review-message"
-                     class="message"
-                     role="status"
-                     hidden
-                  ></p>
-                  <div class="actions">
-                     <button
-                        class="button"
-                        id="review-evaluate"
-                        type="button"
-                        hidden
-                     >
-                        Đánh giá
-                     </button>
-                     <a
-                        class="button"
-                        id="review-result-link"
-                        href="#evaluation"
-                        hidden
-                        >Xem kết quả Evaluation</a
-                     >
-                  </div>
+                  <p id="review-message" class="message" role="status" hidden></p>
+                  <button id="review-retry" class="button" type="button" hidden>Thử tải lại thông tin lượt chạy</button>
+
+                  <section id="review-summary" class="cvat-review-summary" aria-labelledby="review-summary-title" hidden>
+                     <h3 id="review-summary-title">Kết quả nhập annotation</h3>
+                     <dl id="review-summary-info" class="cvat-facts"></dl>
+                     <div class="actions">
+                        <button class="button" id="review-evaluate" type="button" hidden>Đánh giá và mở Evaluation &amp; QA</button>
+                        <a class="button" id="review-result-link" href="#evaluation" hidden>Xem kết quả Evaluation &amp; QA</a>
+                     </div>
+                  </section>
                </section>
             </div>
          </section>
 
          <section data-page="evaluation" hidden>
             <header class="page-heading">
-               <h1 tabindex="-1">Evaluation</h1>
-               <p id="evaluation-description">
-                  Đánh giá pre-label của YOLO trên bộ ảnh có ground truth.
-               </p>
+               <h1 tabindex="-1">Evaluation &amp; QA</h1>
+               <p>Đánh giá pre-label, đối chiếu nhãn CVAT và xem ảnh phục vụ kiểm duyệt.</p>
             </header>
-            <section
-               id="review-evaluation"
-               class="panel"
-               aria-labelledby="review-evaluation-heading"
-               hidden
-            >
-               <header class="section-header">
-                  <h2 id="review-evaluation-heading">
-                     Đối chiếu nhãn CVAT với pre-label gốc
-                  </h2>
-                  <a class="button" href="#evaluation">Xem báo cáo baseline</a>
+            <nav id="evaluation-nav" class="evaluation-nav" aria-label="Các khu vực Evaluation và QA">
+               <a href="#evaluation" data-evaluation-view="baseline">Baseline Evaluation</a>
+               <a href="#evaluation?view=review" data-evaluation-view="review">Annotation Review</a>
+               <a href="#evaluation?view=quality" data-evaluation-view="quality">Quality Check</a>
+               <a href="#evaluation?view=visual" data-evaluation-view="visual">Visual QA &amp; Approval</a>
+            </nav>
+            <div id="evaluation-run-context" class="panel evaluation-run-context" hidden>
+               <label class="field">Lượt chạy
+                  <select id="evaluation-run"><option value="">Chọn lượt chạy có kết quả</option></select>
+               </label>
+               <a id="evaluation-cvat-link" class="button" href="#cvat">Mở Tích hợp CVAT</a>
+            </div>
+            <section id="evaluation-baseline" class="stack" data-evaluation-panel="baseline" aria-labelledby="evaluation-baseline-heading">
+               <header class="evaluation-section-heading">
+                  <h2 id="evaluation-baseline-heading">Baseline Evaluation</h2>
+                  <p class="muted">Báo cáo tham chiếu chất lượng pre-label YOLO trên tập có ground truth.</p>
                </header>
-               <div id="review-evaluation-content" aria-live="polite"></div>
-            </section>
-            <div id="evaluation-baseline" class="stack">
-               <section
-                  class="panel report-picker"
-                  data-report="evaluation"
-               ></section>
+               <section class="panel report-picker" data-report="evaluation"></section>
                <form id="evaluation-scope" class="panel stack" hidden>
                   <div class="actions">
-                     <label class="field"
-                        >Số ảnh đánh giá
-                        <input
-                           id="evaluation-image-count"
-                           type="number"
-                           min="1"
-                           step="1"
-                           required
-                           aria-describedby="evaluation-scope-help"
-                        />
+                     <label class="field">Số ảnh đánh giá
+                        <input id="evaluation-image-count" type="number" min="1" step="1" required aria-describedby="evaluation-scope-help" />
                      </label>
-                     <button class="button primary" type="submit">
-                        Tính kết quả
-                     </button>
+                     <button class="button primary" type="submit">Tính kết quả</button>
                   </div>
                   <p id="evaluation-scope-help" class="muted"></p>
                </form>
-               <div
-                  id="report-evaluation"
-                  class="stack"
-                  aria-live="polite"
-               ></div>
-               <section class="panel report-picker" data-report="qa"></section>
-               <div id="report-qa" aria-live="polite"></div>
-            </div>
+               <div id="report-evaluation" class="stack" aria-live="polite"></div>
+            </section>
+            <section id="review-evaluation" class="stack" data-evaluation-panel="review" aria-labelledby="review-evaluation-heading" hidden>
+               <header class="evaluation-section-heading">
+                  <h2 id="review-evaluation-heading">Annotation Review</h2>
+                  <p class="muted">Đối chiếu nhãn CVAT đã nhập với pre-label của cùng lượt chạy.</p>
+               </header>
+               <div id="review-evaluation-content" class="stack" aria-live="polite"></div>
+               <section id="evaluation-run-gt-summary" class="panel" aria-label="Đối chiếu ground truth theo Run" hidden></section>
+            </section>
+            <section class="stack" data-evaluation-panel="quality" aria-labelledby="evaluation-quality-heading" hidden>
+               <header class="evaluation-section-heading">
+                  <h2 id="evaluation-quality-heading">Quality Check</h2>
+                  <p class="muted">Kiểm tra kỹ thuật và cấu trúc annotation.</p>
+               </header>
+               <div id="evaluation-quality-content" class="stack" aria-live="polite"></div>
+            </section>
+            <section class="stack" data-evaluation-panel="visual" aria-labelledby="evaluation-visual-heading" hidden>
+               <header class="evaluation-section-heading">
+                  <h2 id="evaluation-visual-heading">Visual QA &amp; Approval</h2>
+                  <p class="muted">Xem ảnh để kiểm tra nhãn trực quan. Quyết định phê duyệt thuộc về người kiểm duyệt.</p>
+               </header>
+               <div id="evaluation-visual-run" class="stack" hidden></div>
+               <div id="evaluation-visual-reference" class="stack">
+                  <section class="panel report-picker" data-report="qa"></section>
+                  <div id="report-qa" aria-live="polite"></div>
+               </div>
+            </section>
          </section>
 
          <section data-page="calibration" hidden>

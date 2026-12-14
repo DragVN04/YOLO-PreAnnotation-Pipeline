@@ -146,6 +146,52 @@ def review_summary(review):
     return {key: review[key] for key in ("method", "task_id", "imported_at", "image_count", "bbox_count", "evaluation")}
 
 
+def stored_box_errors(box, classes):
+    if not isinstance(box, list) or len(box) != 5:
+        return [("box_format", "BBox phải gồm mã lớp và bốn tọa độ.")]
+    class_id, *coordinates = box
+    errors = []
+    if type(class_id) is not int or class_id not in classes:
+        errors.append(("unknown_class", "Mã lớp không thuộc taxonomy."))
+    if not all(type(value) is int or type(value) is float and isfinite(value) for value in coordinates):
+        return errors + [("invalid_coordinates", "Tọa độ phải là số hữu hạn.")]
+    x1, y1, x2, y2 = coordinates
+    if not (x1 < x2 and y1 < y2):
+        errors.append(("invalid_box_size", "Chiều rộng và chiều cao phải dương."))
+    if not all(0 <= coordinate <= 1 for coordinate in coordinates):
+        errors.append(("box_outside_image", "Tọa độ chuẩn hóa nằm ngoài khoảng [0, 1]."))
+    return errors
+
+
+def corrected_image_detections(files, name, review):
+    records = review.get("images") if isinstance(review, dict) else None
+    if not isinstance(records, dict):
+        raise ReviewError("Tệp nhãn đã hiệu chỉnh không có danh sách ảnh hợp lệ.")
+    if name not in records:
+        raise FileNotFoundError("Ảnh này không có bản ghi nhãn sau hiệu chỉnh.")
+    record = records[name]
+    if not isinstance(record, dict) or not isinstance(record.get("boxes"), list):
+        raise ReviewError("Bản ghi BBox sau hiệu chỉnh của ảnh không hợp lệ.")
+
+    try:
+        width, height = files.dimensions(name)
+    except FileNotFoundError:
+        raise ReviewError("Thiếu ảnh snapshot để hiển thị nhãn sau hiệu chỉnh.") from None
+    stored_size = record.get("width"), record.get("height")
+    if any(type(value) is not int for value in stored_size) or stored_size != (width, height):
+        raise ReviewError("Kích thước ảnh trong nhãn sau hiệu chỉnh không khớp snapshot.")
+
+    detections = []
+    for line, box in enumerate(record["boxes"], 1):
+        if stored_box_errors(box, files.classes):
+            continue
+        class_id, x1, y1, x2, y2 = box
+        detections.append({"line": line, "project_id": class_id, "class_name": files.classes[class_id],
+                           "bbox_xyxy": [x1 * width, y1 * height, x2 * width, y2 * height]})
+    return {"name": name, "width": width, "height": height, "detections": detections,
+            "invalid_bbox_count": len(record["boxes"]) - len(detections)}
+
+
 def evaluate_review(files, review):
     counts = Counter(dict.fromkeys((*EDIT_TYPES, "initial_boxes", "final_boxes"), 0))
     for name in files.names:

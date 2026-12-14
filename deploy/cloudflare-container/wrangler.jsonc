@@ -1,0 +1,41 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "boxdraft-container",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-14",
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  },
+  "containers": [
+    {
+      "class_name": "BoxDraftContainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": {
+          "dockerfile": "../../Dockerfile.cloudflare"
+        }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "BOXDRAFT_CONTAINER",
+        "class_name": "BoxDraftContainer"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["BoxDraftContainer"]
+    }
+  ],
+  "vars": {
+    "R2_ACCOUNT_ID": "c62c8d396d962ca24d1eb8b1b5b2dc17",
+    "R2_BUCKET_NAME": "boxdraft-outputs",
+    "CVAT_SERVER_URL": "https://app.cvat.ai",
+    "REQUIRE_ACCESS": "true"
+  }
+}

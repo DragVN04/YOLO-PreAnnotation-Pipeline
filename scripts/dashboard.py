@@ -31,19 +31,23 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from PIL.Image import DecompressionBombError
+from ijson import JSONError
 import requests
 from starlette.concurrency import run_in_threadpool
 
 from scripts.inference import PROJECT_ROOT, select_images
+from src.annotation_quality import check_corrected_annotations
 from src.batch_manager import MIB, initial_progress, load_processing, read_state, run_batches, write_state
+from src.corrected_ground_truth import GroundTruthUnavailable, compare_corrected_with_gt, compare_run_with_gt
 from src.cvat_archives import IMAGE_PREFIX
 from src.cvat_publish import CVATClient, CVATError
-from src.cvat_review import (MAX_UPLOAD_BYTES, ReviewError, evaluate_review, imported_review, load_review,
+from src.cvat_review import (MAX_UPLOAD_BYTES, ReviewError, corrected_image_detections, evaluate_review, imported_review, load_review,
                              read_remote_boxes, read_uploaded_boxes, review_summary, save_review)
 from src.dashboard_reports import Reports, taxonomy
 from src.dashboard_runs import IMAGE_FORMATS, TIFF_FORMATS, RunFiles, inside, tiff_preview
 from src.dataset_selector import available_sources, inventory, select_entries
 from src.taxonomy_mapper import TaxonomyMapper
+from src.visual_qa import ApprovalStatus, approval_progress, approval_result, approval_state, read_decisions, save_approval
 
 
 WEB_ROOT = PROJECT_ROOT / "dashboard"
@@ -87,6 +91,12 @@ class RunInput(BaseModel):
     batch_size: int | None = Field(default=None, ge=1, strict=True)
     imgsz: int | None = Field(default=None, ge=1, strict=True)
     device: Literal["auto", "cpu"] | None = None
+
+
+class ImageApprovalInput(BaseModel):
+    status: Literal["approved", "needs_revision", "rejected"]
+    note: str = Field(default="", max_length=2000)
+    version: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class Dashboard:
@@ -574,6 +584,20 @@ def corrected_review(run_id: UUID, request: Request):
                               and record.get("cvat_destination") == dashboard.destination())}
 
 
+@app.get("/api/runs/{run_id}/review/quality")
+def corrected_annotation_quality(run_id: UUID, request: Request):
+    dashboard, _, files, _ = review_context(request, run_id)
+    try:
+        with dashboard.review_lock:
+            with inside(files.root, "corrected_annotations.json").open(encoding="utf-8") as source:
+                review = json.load(source)
+    except FileNotFoundError:
+        raise HTTPException(404, "Lượt chạy này chưa có nhãn đã hiệu chỉnh.") from None
+    except (OSError, ValueError, RecursionError):
+        return check_corrected_annotations(files, None, read_error=True)
+    return check_corrected_annotations(files, review)
+
+
 def store_cvat_review(dashboard, files, method, task_id, sizes, boxes):
     review = imported_review(method, task_id, sizes, boxes)
     with dashboard.review_lock:
@@ -705,6 +729,128 @@ def run_detections(run_id: UUID, image_id: int, request: Request):
         return files.detections(name)
     except ARTIFACT_ERRORS:
         raise HTTPException(422, RUN_ARTIFACT_ERROR) from None
+
+
+@app.get("/api/runs/{run_id}/images/{image_id}/corrected")
+def run_corrected_detections(run_id: UUID, image_id: int, request: Request):
+    dashboard, _, files, _ = review_context(request, run_id)
+    try:
+        name = files.name(image_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "Ảnh không thuộc lượt chạy này.") from None
+    try:
+        with dashboard.review_lock:
+            review = load_review(files)
+        if review is None:
+            raise HTTPException(404, "Lượt chạy này chưa có nhãn sau hiệu chỉnh.")
+        return corrected_image_detections(files, name, review)
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from None
+    except ReviewError as error:
+        raise HTTPException(422, str(error)) from None
+    except (*ARTIFACT_ERRORS, RecursionError, SyntaxError, IndexError, OverflowError):
+        raise HTTPException(422, "Không đọc được nhãn sau hiệu chỉnh hoặc ảnh snapshot.") from None
+
+
+@app.get("/api/runs/{run_id}/images/{image_id}/ground-truth-comparison")
+def run_ground_truth_comparison(run_id: UUID, image_id: int, request: Request):
+    dashboard, record, files, _ = review_context(request, run_id)
+    try:
+        name = files.name(image_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "Ảnh không thuộc lượt chạy này.") from None
+
+    try:
+        with dashboard.review_lock:
+            review = load_review(files)
+        if review is None:
+            return {"available": False, "reason": "Chưa có nhãn sau hiệu chỉnh để đối chiếu."}
+        return compare_corrected_with_gt(PROJECT_ROOT, files, record, image_id, name, review)
+    except GroundTruthUnavailable as error:
+        return {"available": False, "reason": str(error)}
+    except FileNotFoundError:
+        return {"available": False, "reason": "Ảnh này chưa có bản ghi nhãn sau hiệu chỉnh."}
+    except ReviewError as error:
+        raise HTTPException(422, str(error)) from None
+    except (*ARTIFACT_ERRORS, JSONError, RecursionError, SyntaxError, IndexError, OverflowError):
+        raise HTTPException(422, "Không đọc được annotation hoặc ground truth BDD100K của ảnh.") from None
+
+
+@app.get("/api/runs/{run_id}/review/ground-truth-comparison")
+def run_ground_truth_summary(run_id: UUID, request: Request):
+    dashboard, record, files, _ = review_context(request, run_id)
+    try:
+        with dashboard.review_lock:
+            review = load_review(files)
+        if review is None:
+            return {"available": False, "reason": "Chưa có nhãn sau hiệu chỉnh để đối chiếu."}
+        if not isinstance(review, dict) or not isinstance(review.get("images"), dict):
+            raise ReviewError("Tệp nhãn sau hiệu chỉnh không có danh sách ảnh hợp lệ.")
+        return compare_run_with_gt(PROJECT_ROOT, files, record, review)
+    except GroundTruthUnavailable as error:
+        return {"available": False, "reason": str(error)}
+    except ReviewError as error:
+        raise HTTPException(422, str(error)) from None
+    except (*ARTIFACT_ERRORS, JSONError, RecursionError, SyntaxError, IndexError, OverflowError):
+        raise HTTPException(422, "Không đọc được annotation hoặc ground truth BDD100K của lượt chạy.") from None
+
+
+@app.get("/api/runs/{run_id}/review/approvals")
+def run_approval_progress(run_id: UUID, request: Request, status: ApprovalStatus | None = None,
+                          q: str = Query(default="", max_length=150), offset: int = Query(default=0, ge=0),
+                          limit: int = Query(default=24, ge=1, le=100)):
+    dashboard, _, files, _ = review_context(request, run_id)
+    try:
+        with dashboard.review_lock:
+            review = load_review(files)
+            _, decisions = read_decisions(files)
+        return approval_progress(files, review, decisions, status=status, query=q, offset=offset, limit=limit)
+    except ReviewError as error:
+        raise HTTPException(422, str(error)) from None
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise HTTPException(422, "Không đọc được annotation hoặc quyết định kiểm duyệt.") from None
+    except OSError:
+        raise HTTPException(500, "Không thể truy cập tệp kiểm duyệt của lượt chạy.") from None
+
+
+@app.get("/api/runs/{run_id}/images/{image_id}/approval")
+def get_image_approval(run_id: UUID, image_id: int, request: Request):
+    return image_approval(run_id, image_id, request)
+
+
+@app.post("/api/runs/{run_id}/images/{image_id}/approval")
+def set_image_approval(run_id: UUID, image_id: int, payload: ImageApprovalInput, request: Request):
+    check_origin(request)
+    return image_approval(run_id, image_id, request, payload)
+
+
+def image_approval(run_id, image_id, request, payload=None):
+    dashboard, _, files, _ = review_context(request, run_id)
+    try:
+        name = files.name(image_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "Ảnh không thuộc lượt chạy này.") from None
+
+    try:
+        with dashboard.review_lock:
+            review = load_review(files)
+            if review is None:
+                raise HTTPException(409, "Nhập nhãn sau hiệu chỉnh trước khi lưu quyết định kiểm duyệt.")
+            path, decisions, annotation_version, state = approval_state(files, review, image_id, name)
+            if payload is None:
+                return state
+            if payload.status == "approved" and not state["can_approve"]:
+                raise HTTPException(409, "Ảnh còn lỗi FAIL. Hãy xử lý lỗi trước khi phê duyệt.")
+            if payload.version != state["version"]:
+                raise HTTPException(409, "Annotation hoặc quyết định đã thay đổi. Tải lại thông tin ảnh trước khi lưu.")
+            saved = save_approval(path, decisions, name, annotation_version, payload.status, payload.note)
+            return approval_result(image_id, state["quality_status"], state["issues"], annotation_version, saved)
+    except ReviewError as error:
+        raise HTTPException(422, str(error)) from None
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise HTTPException(422, "Không đọc được annotation hoặc quyết định kiểm duyệt.") from None
+    except OSError:
+        raise HTTPException(500, "Không thể truy cập tệp kiểm duyệt của lượt chạy.") from None
 
 
 @app.get("/api/runs/{run_id}/export")

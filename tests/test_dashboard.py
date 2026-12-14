@@ -192,6 +192,282 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(self.label.read_bytes(), original)
         self.assertEqual(self.client.get("/api/runs/" + uuid4().hex + "/review").status_code, 404)
 
+    def test_ground_truth_comparison_diagnoses_errors_for_verified_bdd100k_image(self):
+        endpoint = self.path + "/images/0/ground-truth-comparison"
+        project = self.root / "dataset"
+        bdd = project / "data/raw/bdd100k"
+        reference = bdd / "images/100k/val/street.jpg"
+        reference.parent.mkdir(parents=True)
+        reference.write_bytes((self.batch / "street.jpg").read_bytes())
+        labels = bdd / "labels/bdd100k_labels_images_val.json"
+        labels.parent.mkdir()
+        expected = [(20, 20, 60, 50), (90, 20, 130, 45), (160, 20, 180, 40), (200, 20, 230, 50)]
+        labels.write_text(json.dumps([{"name": "street.jpg", "labels": [
+            {"category": "car", "box2d": dict(zip(("x1", "y1", "x2", "y2"), box))} for box in expected
+        ]}]), encoding="utf-8")
+        self.dashboard.update(self.run, source="val")
+
+        def normalized(class_id, box):
+            return [class_id, *(value / scale for value, scale in zip(box, (240, 120, 240, 120)))]
+
+        annotation = self.directory / "corrected_annotations.json"
+        annotation.write_text(json.dumps({"images": {"street.jpg": {"width": 240, "height": 120, "boxes": [
+            normalized(2, expected[0]), normalized(0, expected[1]), normalized(2, (150, 20, 170, 40)),
+        ]}}}), encoding="utf-8")
+        self.label.write_text(f"2 {40 / 240} {35 / 120} {40 / 240} {30 / 120}\n", encoding="utf-8")
+        original = annotation.read_bytes(), self.label.read_bytes(), labels.read_bytes()
+        with patch("scripts.dashboard.PROJECT_ROOT", project):
+            response = self.client.get(endpoint)
+            self.assertEqual(response.status_code, 200)
+            result = response.json()
+            self.assertTrue(result["available"])
+            self.assertEqual(result["summary"], {"corrected_count": 3, "ground_truth_count": 4, "matched": 1,
+                                                 "fp": 2, "fn": 3, "missing_object": 1, "classification_error": 1,
+                                                 "localization_error": 1, "duplicate_detection": 0, "false_detection": 0})
+            issues = {item["type"]: item for item in result["issues"]}
+            self.assertEqual(issues["classification_error"]["corrected"]["class_name"], "person")
+            self.assertEqual(issues["classification_error"]["ground_truth"]["class_name"], "car")
+            self.assertAlmostEqual(issues["localization_error"]["iou"], 1 / 3)
+            self.assertIsNone(issues["missing_object"]["corrected"])
+            self.assertEqual(issues["missing_object"]["ground_truth"]["line"], 4)
+            run_comparison = self.path + "/review/ground-truth-comparison"
+            aggregate_response = self.client.get(run_comparison)
+            self.assertEqual(aggregate_response.status_code, 200)
+            aggregate = aggregate_response.json()
+            self.assertEqual((aggregate["images_total"], aggregate["images_compared"]), (2, 1))
+            self.assertEqual(aggregate["summary"], result["summary"])
+            self.assertEqual(aggregate["images"][0], {
+                "image_id": 0, "name": "street.jpg", "summary": result["summary"], "reason": None,
+                "before_summary": {"matched": 1, "fp": 0, "fn": 3}, "before_reason": None,
+            })
+            self.assertEqual(aggregate["paired"], {
+                "images_compared": 1, "before": {"matched": 1, "fp": 0, "fn": 3},
+                "after": {"matched": 1, "fp": 2, "fn": 3},
+            })
+            self.assertEqual(aggregate["images"][1]["image_id"], 1)
+            self.assertIsNone(aggregate["images"][1]["summary"])
+            self.assertTrue(aggregate["images"][1]["reason"])
+            self.assertEqual((annotation.read_bytes(), self.label.read_bytes(), labels.read_bytes()), original)
+
+            (reference.parent / "empty.jpg").write_bytes((self.batch / "empty.jpg").read_bytes())
+            ground_truth = json.loads(labels.read_text(encoding="utf-8"))
+            ground_truth.append({"name": "empty.jpg", "labels": [
+                {"category": "person", "box2d": {"x1": 10, "y1": 10, "x2": 40, "y2": 40}},
+            ]})
+            labels.write_text(json.dumps(ground_truth), encoding="utf-8")
+            corrected = json.loads(annotation.read_text(encoding="utf-8"))
+            corrected["images"]["empty.jpg"] = {"width": 120, "height": 240, "boxes": []}
+            annotation.write_text(json.dumps(corrected), encoding="utf-8")
+            (self.labels / "empty.txt").unlink()
+            partial = self.client.get(run_comparison).json()
+            self.assertEqual(partial["images_compared"], 2)
+            self.assertEqual(partial["summary"]["fn"], 4)
+            self.assertEqual(partial["paired"], aggregate["paired"])
+            self.assertIsNone(partial["images"][1]["before_summary"])
+            self.assertIsNotNone(partial["images"][1]["before_reason"])
+
+            Image.new("RGB", (240, 120), "white").save(reference)
+            self.assertFalse(self.client.get(endpoint).json()["available"])
+            self.assertEqual(self.client.get(run_comparison).json()["paired"]["images_compared"], 0)
+            self.dashboard.update(self.run, source="local")
+            self.assertFalse(self.client.get(endpoint).json()["available"])
+            self.assertFalse(self.client.get(run_comparison).json()["available"])
+
+    def test_visual_qa_progress_filters_effective_statuses_without_writing(self):
+        endpoint = self.path + "/review/approvals"
+        target = self.directory / "corrected_annotations.json"
+        decisions = self.directory / "visual_qa_decisions.json"
+        initial = self.client.get(endpoint).json()
+        self.assertEqual(initial["summary"], {"pending": 2, "approved": 0, "needs_revision": 0, "rejected": 0})
+        self.assertFalse(initial["annotation_available"])
+        self.assertFalse(decisions.exists())
+
+        review = {"imported_at": "2026-12-06T00:00:00Z", "images": {
+            "street.jpg": {"width": 240, "height": 120, "boxes": [[2, .25, .25, .75, .75]]},
+            "empty.jpg": {"width": 120, "height": 240, "boxes": []},
+        }}
+        target.write_text(json.dumps(review), encoding="utf-8")
+
+        def decide(image, status):
+            path = self.path + "/images/" + str(image) + "/approval"
+            version = self.client.get(path).json()["version"]
+            self.assertEqual(self.client.post(path, json={"status": status, "version": version}).status_code, 200)
+
+        decide(0, "approved")
+        decide(1, "needs_revision")
+        before = target.read_bytes(), decisions.read_bytes(), self.label.read_bytes()
+        result = self.client.get(endpoint, params={"status": "needs_revision", "q": " EMPTY ", "limit": 1}).json()
+        self.assertEqual(result["summary"], {"pending": 0, "approved": 1, "needs_revision": 1, "rejected": 0})
+        self.assertEqual((result["total"], result["count"], result["page_size"]), (2, 1, 1))
+        self.assertEqual(result["images"], [{"id": 1, "name": "empty.jpg", "status": "needs_revision"}])
+        self.assertEqual(self.client.get(endpoint, params={"status": "pending"}).json()["images"], [])
+        self.assertEqual(self.client.get(endpoint, params={"offset": 1, "limit": 1}).json()["images"], result["images"])
+        self.assertEqual((target.read_bytes(), decisions.read_bytes(), self.label.read_bytes()), before)
+
+        decide(1, "rejected")
+        self.assertEqual(self.client.get(endpoint, params={"status": "rejected"}).json()["count"], 1)
+        (self.batch / "street.jpg").unlink()
+        result = self.client.get(endpoint, params={"status": "pending"}).json()
+        self.assertEqual(result["summary"], {"pending": 1, "approved": 0, "needs_revision": 0, "rejected": 1})
+        self.assertEqual(result["images"], [{"id": 0, "name": "street.jpg", "status": "pending"}])
+        review["imported_at"] = "2026-12-07T00:00:00Z"
+        target.write_text(json.dumps(review), encoding="utf-8")
+        self.assertEqual(self.client.get(endpoint).json()["summary"], initial["summary"])
+        self.assertEqual(self.client.get(endpoint, params={"status": "in_review"}).status_code, 422)
+
+    def test_visual_qa_decisions_are_per_image_and_do_not_change_annotations(self):
+        path = self.path + "/images/"
+        first = path + "0/approval"
+        second = path + "1/approval"
+        target = self.directory / "corrected_annotations.json"
+        decisions = self.directory / "visual_qa_decisions.json"
+
+        self.assertEqual(self.client.get(first).status_code, 409)
+        box = [2, .25, .25, .75, .75]
+        corrected = {"imported_at": "2026-12-06T00:00:00Z", "images": {
+            "street.jpg": {"width": 240, "height": 120, "boxes": [box, box]},
+            "empty.jpg": {"width": 120, "height": 240, "boxes": [[999, 0, 0, 1, 1]]},
+        }}
+        target.write_text(json.dumps(corrected), encoding="utf-8")
+        before = target.read_bytes(), target.stat().st_mtime_ns, self.label.read_bytes()
+        initial = self.client.get(first).json()
+        failing = self.client.get(second).json()
+        self.assertIsNone(initial["decision"])
+        self.assertFalse(decisions.exists())
+        self.assertEqual(initial["quality_status"], "WARNING")
+        self.assertTrue(initial["can_approve"])
+        self.assertEqual(failing["quality_status"], "FAIL")
+        self.assertFalse(failing["can_approve"])
+
+        approve = {"status": "approved", "note": "Reviewed visually", "version": initial["version"]}
+        self.assertEqual(self.client.post(first, json=approve, headers={"origin": "https://other.example"}).status_code, 403)
+        blocked = self.client.post(second, json={**approve, "version": failing["version"]})
+        self.assertEqual(blocked.status_code, 409)
+        self.assertFalse(decisions.exists())
+        saved = self.client.post(first, json=approve).json()
+        self.assertTrue(saved["decision"]["is_current"])
+        self.assertEqual(saved["decision"]["note"], "Reviewed visually")
+        self.assertEqual(self.client.get(first).json(), saved)
+        self.assertIsNone(self.client.get(second).json()["decision"])
+        self.assertEqual(self.client.post(first, json=approve).status_code, 409)
+
+        revised = self.client.post(second, json={"status": "needs_revision", "note": "Fix class",
+                                                 "version": failing["version"]}).json()
+        self.assertEqual(revised["decision"]["status"], "needs_revision")
+        refused = self.client.post(second, json={"status": "rejected", "note": "Wrong class",
+                                                  "version": revised["version"]}).json()
+        self.assertEqual(refused["decision"]["status"], "rejected")
+        self.assertEqual(self.client.get(second).json(), refused)
+        self.assertEqual(self.client.get(first).json(), saved)
+        self.assertEqual((target.read_bytes(), target.stat().st_mtime_ns, self.label.read_bytes()), before)
+
+        corrected["imported_at"] = "2026-12-07T00:00:00Z"
+        target.write_text(json.dumps(corrected), encoding="utf-8")
+        self.assertEqual(self.client.post(first, json={**approve, "version": saved["version"]}).status_code, 409)
+        stale = self.client.get(first).json()
+        self.assertFalse(stale["decision"]["is_current"])
+        self.assertEqual(stale["decision"]["note"], "Reviewed visually")
+        self.assertTrue(stale["can_approve"])
+        self.assertNotEqual(stale["version"], saved["version"])
+
+    def test_corrected_image_boxes_use_snapshot_pixels_without_writing_annotations(self):
+        path = self.path + "/images/"
+        target = self.directory / "corrected_annotations.json"
+        self.assertEqual(self.client.get(path + "0/corrected").status_code, 404)
+
+        review = {"images": {
+            "street.jpg": {"width": 240, "height": 120, "boxes": [
+                [2, .25, .25, .75, .75], [999, 0, 0, 1, 1], [2, 0, 0, 2, 1],
+            ]},
+            "empty.jpg": {"width": 120, "height": 240, "boxes": []},
+        }}
+        target.write_text(json.dumps(review), encoding="utf-8")
+        before = target.read_bytes(), target.stat().st_mtime_ns, self.label.read_bytes()
+        response = self.client.get(path + "0/corrected")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "name": "street.jpg", "width": 240, "height": 120, "invalid_bbox_count": 2,
+            "detections": [{"line": 1, "project_id": 2, "class_name": "car", "bbox_xyxy": [60, 30, 180, 90]}],
+        })
+        empty = self.client.get(path + "1/corrected").json()
+        self.assertEqual((empty["name"], empty["detections"], empty["invalid_bbox_count"]), ("empty.jpg", [], 0))
+        self.assertEqual(self.client.get(path + "2/corrected").status_code, 404)
+        self.assertEqual((target.read_bytes(), target.stat().st_mtime_ns, self.label.read_bytes()), before)
+
+        review["images"]["street.jpg"]["width"] = 241
+        del review["images"]["empty.jpg"]
+        target.write_text(json.dumps(review), encoding="utf-8")
+        self.assertEqual(self.client.get(path + "0/corrected").status_code, 422)
+        self.assertEqual(self.client.get(path + "1/corrected").status_code, 404)
+        target.write_bytes(b"{ invalid")
+        self.assertEqual(self.client.get(path + "0/corrected").status_code, 422)
+
+    def test_corrected_annotation_quality_is_read_only_and_reports_each_image(self):
+        endpoint = self.path + "/review/quality"
+        target = self.directory / "corrected_annotations.json"
+        boxes = [2, 0.25, 0.25, 0.75, 0.75]
+        snapshot = {
+            "image_count": 2, "bbox_count": 1,
+            "images": {"street.jpg": {"width": 240, "height": 120, "boxes": [boxes]},
+                       "empty.jpg": {"width": 120, "height": 240, "boxes": []}},
+        }
+
+        def check_saved(expected):
+            target.write_text(json.dumps(snapshot), encoding="utf-8")
+            before = target.read_bytes(), target.stat().st_mtime_ns, self.label.read_bytes()
+            response = self.client.get(endpoint)
+            self.assertEqual(response.status_code, 200)
+            result = response.json()
+            self.assertEqual(result["status"], expected)
+            self.assertEqual((target.read_bytes(), target.stat().st_mtime_ns, self.label.read_bytes()), before)
+            return result
+
+        result = check_saved("PASS")
+        self.assertEqual(result["summary"]["images_passed"], 2)
+        self.assertEqual(result["summary"]["bbox_checked"], 1)
+        self.assertEqual(result["images"][1]["issues"], [])
+        self.assertEqual(result["images"][1]["bbox_checked"], 0)
+
+        snapshot["images"]["street.jpg"]["boxes"].append(boxes.copy())
+        snapshot["bbox_count"] = 2
+        result = check_saved("WARNING")
+        self.assertEqual(result["summary"]["warning_count"], 1)
+        self.assertEqual(result["images"][0]["issues"][0]["code"], "exact_duplicate")
+        self.assertEqual(result["images"][0]["issues"][0]["box"], 2)
+
+        snapshot["images"]["street.jpg"]["boxes"] += [
+            [999, -1, .2, 2, .4], [2, .5, .4, .5, .3], [2, float("nan"), 0, 1, 1], [2, 0],
+        ]
+        snapshot["images"]["street.jpg"]["width"] = 241
+        snapshot["images"]["extra.jpg"] = snapshot["images"].pop("empty.jpg")
+        snapshot["bbox_count"] = 6
+        (self.batch / "empty.jpg").unlink()
+        result = check_saved("FAIL")
+        images = {row["name"]: row for row in result["images"]}
+        self.assertEqual(images["street.jpg"]["status"], "FAIL")
+        self.assertEqual({row["code"] for row in images["street.jpg"]["issues"]}, {
+            "image_size_mismatch", "exact_duplicate", "unknown_class", "box_outside_image",
+            "invalid_box_size", "invalid_coordinates", "box_format",
+        })
+        self.assertEqual({row["code"] for row in images["empty.jpg"]["issues"]}, {
+            "missing_image", "missing_annotation",
+        })
+        self.assertIsNone(images["extra.jpg"]["image_id"])
+        self.assertEqual(images["extra.jpg"]["issues"][0]["code"], "unexpected_image")
+        self.assertEqual(result["summary"]["images_failed"], 3)
+        self.assertEqual(result["summary"]["warning_count"], 1)
+
+    def test_corrected_annotation_quality_handles_missing_and_unreadable_file(self):
+        endpoint = self.path + "/review/quality"
+        self.assertEqual(self.client.get(endpoint).status_code, 404)
+        target = self.directory / "corrected_annotations.json"
+        target.write_bytes(b"{ broken")
+        result = self.client.get(endpoint).json()
+        self.assertEqual(result["status"], "FAIL")
+        self.assertIsNone(result["summary"]["bbox_checked"])
+        self.assertEqual(result["run_issues"][0]["code"], "unreadable_annotation")
+        self.assertEqual(target.read_bytes(), b"{ broken")
+
     def test_review_api_waits_for_every_annotation_job(self):
         client = self.dashboard.client
         self.dashboard.update(self.run, cvat_task_id=102, cvat_status="ready",
@@ -350,6 +626,37 @@ class DashboardApiTests(unittest.TestCase):
                 self.assertEqual(result["timing"]["time_saved_pct"], 30 if expected else None)
                 self.assertEqual(result["rows"][0]["annotation_seconds"], 12 if expected else None)
                 self.assertEqual(result["rows"][0]["f1"], 0.5)
+
+    def test_cvat_job_timing_is_report_specific_and_independent_of_annotation_time(self):
+        root = self.dashboard.reports.root
+        for name in ("benchmark", "benchmark_20261213-213333"):
+            directory = root / name
+            directory.mkdir(parents=True)
+            (directory / "benchmark_summary.json").write_text('{"status": "pilot_only"}', encoding="utf-8")
+            with (directory / "benchmark_comparison.csv").open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=("arm", "images", *QUALITY, *RATES, *TIMES))
+                writer.writeheader()
+                writer.writerows({"arm": arm, "images": 10} for arm in ("manual", "ai_assisted"))
+        source = "/api/reports/benchmark/benchmark_20261213-213333"
+        event_file = root / "benchmark_20261213-213333" / "cvat_working_time_events.csv"
+        events = ("arm,task_id,job_id,timestamp_utc,cvat_working_time_ms\n"
+                  "manual,101,201,2026-12-06T06:00:00Z,100000\n"
+                  "manual,101,201,2026-12-06T06:02:00Z,50000\n"
+                  "ai_assisted,102,202,2026-12-06T07:00:00Z,22500\n")
+        event_file.write_text(events, encoding="utf-8")
+        result = self.client.get(source).json()
+        self.assertEqual(result["cvat_job_timing"], {
+            "manual_seconds": 150, "ai_assisted_seconds": 22.5, "reduction_pct": 85,
+        })
+        self.assertIsNone(result["timing"]["time_saved_pct"])
+        self.assertIn("cvat-working-time", result["artifacts"])
+        self.assertEqual(self.client.get(source + "/artifacts/cvat-working-time?download=true").status_code, 200)
+        self.assertIsNone(self.client.get("/api/reports/benchmark/benchmark").json()["cvat_job_timing"])
+
+        event_file.write_text(events + "manual,101,201,2026-12-06T06:00:00+00:00,100000\n", encoding="utf-8")
+        response = self.client.get(source)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()["cvat_job_timing"])
 
     def test_report_catalog_keeps_history_and_defaults_to_latest_valid_baseline(self):
         root = self.dashboard.reports.root
