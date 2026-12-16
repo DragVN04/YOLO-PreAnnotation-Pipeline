@@ -23,7 +23,10 @@ MAX_RESPONSE_BYTES = 20 * 1024 * 1024
 HOP_HEADERS = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length",
-    "cookie", "cf-access-jwt-assertion", "cf-access-client-id",
+    "cookie", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto",
+    "x-forwarded-port", "x-forwarded-prefix", "x-forwarded-scheme", "x-forwarded-ssl",
+    "x-original-forwarded-for", "x-real-ip",
+    "cf-access-jwt-assertion", "cf-access-client-id",
     "cf-access-client-secret", "cf-connecting-ip", "cf-ray", "cf-visitor",
 }
 LOCAL_ORIGIN = "http://127.0.0.1:8000"
@@ -77,13 +80,15 @@ async def handle_http_request(ws, client, send_lock, message):
 
         headers = {}
         for key, value in message.get("headers", []):
-            if key.lower() not in HOP_HEADERS:
+            normalized_key = key.lower()
+            if normalized_key in HOP_HEADERS:
+                continue
+            if normalized_key == "origin":
+                headers["Origin"] = LOCAL_ORIGIN
+            elif normalized_key == "referer":
+                headers["Referer"] = LOCAL_ORIGIN + "/"
+            else:
                 headers[key] = value
-
-        if "origin" in headers:
-            headers["Origin"] = LOCAL_ORIGIN
-        if "referer" in headers:
-            headers["Referer"] = LOCAL_ORIGIN + "/"
         headers["Host"] = "127.0.0.1:8000"
 
         encoded_body = message.get("body")

@@ -2,7 +2,7 @@ FROM --platform=linux/amd64 python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PYTHONPATH=/app DASHBOARD_DEVICE=cpu DASHBOARD_RUNS_DIR=/app/outputs/dashboard OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 NUMEXPR_NUM_THREADS=4
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl fuse3 libfuse2 libgl1 libglib2.0-0 libgomp1 util-linux && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libgl1 libglib2.0-0 libgomp1 && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
@@ -10,9 +10,6 @@ RUN python -m pip install --upgrade pip && python -m pip install --no-cache-dir 
 
 COPY requirements.txt /app/requirements.txt
 RUN python -m pip install --no-cache-dir -r /app/requirements.txt "ultralytics==8.4.225" && python -m pip check
-
-ARG TIGRISFS_VERSION=1.2.1
-RUN ARCH="$(dpkg --print-architecture)" && case "$ARCH" in amd64) ARCH=amd64 ;; arm64) ARCH=arm64 ;; *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; esac && ARCHIVE="tigrisfs_"$TIGRISFS_VERSION"_linux_"$ARCH".tar.gz" && curl -fL "https://github.com/tigrisdata/tigrisfs/releases/download/v"$TIGRISFS_VERSION"/"$ARCHIVE -o /tmp/tigrisfs.tar.gz && tar -xzf /tmp/tigrisfs.tar.gz -C /usr/local/bin/ && rm /tmp/tigrisfs.tar.gz && chmod +x /usr/local/bin/tigrisfs
 
 COPY configs/ /app/configs/
 COPY dashboard/ /app/dashboard/
@@ -22,7 +19,7 @@ COPY reports/ /app/reports/
 COPY yolo26n.pt /app/yolo26n.pt
 COPY deploy/cloudflare-container/startup.sh /startup.sh
 
-RUN chmod +x /startup.sh && mkdir -p /app/data/raw /app/outputs /mnt/r2
+RUN chmod +x /startup.sh && mkdir -p /app/data/raw /app/outputs
 
 EXPOSE 8000
 CMD ["/startup.sh"]

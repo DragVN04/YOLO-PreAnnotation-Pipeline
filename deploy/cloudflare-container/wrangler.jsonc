@@ -33,8 +33,6 @@
     }
   ],
   "vars": {
-    "R2_ACCOUNT_ID": "c62c8d396d962ca24d1eb8b1b5b2dc17",
-    "R2_BUCKET_NAME": "boxdraft-outputs",
     "CVAT_SERVER_URL": "https://app.cvat.ai",
     "REQUIRE_ACCESS": "true"
   }

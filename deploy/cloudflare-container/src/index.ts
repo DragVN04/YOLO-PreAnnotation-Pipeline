@@ -2,11 +2,6 @@ import { DurableObject } from "cloudflare:workers";
 
 interface Env {
   BOXDRAFT_CONTAINER: DurableObjectNamespace<BoxDraftContainer>;
-  R2_ACCOUNT_ID: string;
-  R2_BUCKET_NAME: string;
-  AWS_ACCESS_KEY_ID: string;
-  AWS_SECRET_ACCESS_KEY: string;
-  R2_MOUNT_DISABLED?: string;
   CVAT_SERVER_URL?: string;
   CVAT_ACCESS_TOKEN?: string;
   CVAT_PROJECT_ID?: string;
@@ -178,11 +173,6 @@ export class BoxDraftContainer extends DurableObject<Env> {
         env: {
           DASHBOARD_DEVICE: "cpu",
           DASHBOARD_RUNS_DIR: "/app/outputs/dashboard",
-          R2_ACCOUNT_ID: this.env.R2_ACCOUNT_ID,
-          R2_BUCKET_NAME: this.env.R2_BUCKET_NAME,
-          AWS_ACCESS_KEY_ID: this.env.AWS_ACCESS_KEY_ID,
-          AWS_SECRET_ACCESS_KEY: this.env.AWS_SECRET_ACCESS_KEY,
-          R2_MOUNT_DISABLED: this.env.R2_MOUNT_DISABLED || "false",
           CVAT_SERVER_URL: this.env.CVAT_SERVER_URL || "https://app.cvat.ai",
           CVAT_ACCESS_TOKEN: this.env.CVAT_ACCESS_TOKEN || "",
           CVAT_PROJECT_ID: this.env.CVAT_PROJECT_ID || "",
@@ -203,7 +193,7 @@ export class BoxDraftContainer extends DurableObject<Env> {
         await response.body?.cancel();
         if (response.ok) return;
       } catch {
-        // The container may still be mounting R2 or starting FastAPI.
+        // The container may still be starting FastAPI.
       }
       await scheduler.wait(500);
     }
